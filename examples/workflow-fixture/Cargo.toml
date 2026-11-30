@@ -11,10 +11,10 @@ default = ["dev-connector"]
 dev-connector = ["dep:tauri-plugin-connector", "tauri-plugin-connector/native-screenshot"]
 
 [build-dependencies]
-tauri-build = "2.7.4"
+tauri-build = "2.8.0"
 
 [dependencies]
-tauri = { version = "2.12.5", features = ["custom-protocol"] }
+tauri = { version = "2.13.0", features = ["custom-protocol"] }
 tauri-plugin-connector = { path = "../../plugin", optional = true, default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
