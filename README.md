@@ -9,17 +9,17 @@ A Tauri v2 plugin with **embedded MCP server** + Rust CLI for deep inspection an
 
 **Introduced in v0.15:** [application-owned workflows](#application-owned-workflows) execute a known sequence in one submission, bind results between steps, and retain progress for reconnects. Available through the CLI, WebSocket API, and both MCP servers.
 
-## Upgrade to 0.17.11
+## Upgrade to 0.17.12
 
 For a crates.io app, raise its plugin requirement if needed, then run:
 
 ```bash
-cargo update --manifest-path src-tauri/Cargo.toml -p tauri-plugin-connector -p connector-client --precise 0.17.11
+cargo update --manifest-path src-tauri/Cargo.toml -p tauri-plugin-connector -p connector-client --precise 0.17.12
 ```
 
 Use **one** shared `--precise`, not one per package; git dependencies on main omit it. Review the lockfile diff (new requirements may still need transitive changes), then rebuild and restart the app. Updating only the CLI cannot update the embedded plugin. See [the upgrade guide](skill/references/upgrade-and-smoke.md) for the verified Cargo syntax and smoke test.
 
-0.17.11 makes the plugin compatible with Tauri 2.13: it now requires `tauri` 2.13 and, on Linux, `webkit2gtk` 3 (gtk-rs 0.22), so apps on Tauri 2.13 (for example via current `tauri-plugin-*` releases) resolve without the `links = "web_kit2"` conflict 0.17.10 caused. Apps still on Tauri 2.12 must update the Tauri crates together with the plugin (see the upgrade guide). It also refreshes dependencies (`xcap` 0.9.11). No connector API changes. Since 0.17.9, on macOS, locked-screen screenshots return primary `screen_locked` promptly, across default/legacy and all explicit sources, including `--bring-to-front`. Eval refuses before dispatch with the same primary error and asks to unlock, not to focus. A missing `connector:default` remains a doctor failure: WS/eval/screenshot can work while frontend-to-Rust push commands fail.
+0.17.12 fixes screenshots of large windows: a capture over the 16,000,000-pixel output budget (for example a maximized window on a 6K Retina display, 3008x1692 CSS px at devicePixelRatio 2 = 6016x3384 px) is masked at full resolution and downscaled to fit (5333x3000 there) instead of failing with `capture_budget_exceeded: image dimensions`. The result reports `downscale` (`applied`, `scale`, `originalPx`, `imagePx`) and a `capture_downscaled` warning. No dependency changes. Since 0.17.11 the plugin requires `tauri` 2.13 and, on Linux, `webkit2gtk` 3 (gtk-rs 0.22); apps still on Tauri 2.12 must update the Tauri crates together with the plugin (see the upgrade guide). Since 0.17.9, on macOS, locked-screen screenshots return primary `screen_locked` promptly, across default/legacy and all explicit sources, including `--bring-to-front`. Eval refuses before dispatch with the same primary error and asks to unlock, not to focus. A missing `connector:default` remains a doctor failure: WS/eval/screenshot can work while frontend-to-Rust push commands fail.
 
 ## The Problem
 
@@ -349,7 +349,7 @@ The recommended pattern keeps `tauri-plugin-connector` and its transitive deps (
 # ...
 
 # Optional dep — only pulled when --features dev-connector is set.
-tauri-plugin-connector = { version = "0.17.11", optional = true }
+tauri-plugin-connector = { version = "0.17.12", optional = true }
 
 [features]
 default = []
@@ -430,7 +430,7 @@ If you don't want a separate dev script and don't mind the plugin (and its trans
 ```toml
 # src-tauri/Cargo.toml
 [dependencies]
-tauri-plugin-connector = "0.17.11"
+tauri-plugin-connector = "0.17.12"
 ```
 
 ```rust
@@ -524,7 +524,7 @@ Example output for the feature-gated pattern (all green):
 tauri-connector doctor v0.17.8
 
 Plugin Setup
-  ✓ Cargo dependency: tauri-plugin-connector = "0.17.11" (optional, feature-gated)
+  ✓ Cargo dependency: tauri-plugin-connector = "0.17.12" (optional, feature-gated)
   ✓ Plugin registered in src-tauri/src/lib.rs (cfg(feature = "dev-connector"))
   ✓ Permission "connector:default" in src-tauri/capabilities-dev/dev-connector.json
   ✓ app.withGlobalTauri: true
@@ -539,14 +539,14 @@ Example output for a legacy setup (passes, with the migration nudge):
 
 ```
 Plugin Setup
-  ✓ Cargo dependency: tauri-plugin-connector = "0.17.11"
+  ✓ Cargo dependency: tauri-plugin-connector = "0.17.12"
   ✓ Plugin registered in src-tauri/src/lib.rs (cfg(debug_assertions))
   ✓ Permission "connector:default" in src-tauri/capabilities/default.json
   ✓ app.withGlobalTauri: true
   ✓ Frontend dependency: @zumer/snapdom
   ✓ .mcp.json registers tauri-connector (http://127.0.0.1:9556/mcp)
   ! Using legacy debug_assertions gate — consider migrating to --features dev-connector
-      Fix: 1. tauri-plugin-connector = { version = "0.17.11", optional = true }
+      Fix: 1. tauri-plugin-connector = { version = "0.17.12", optional = true }
            2. [features] dev-connector = ["dep:tauri-plugin-connector"]
            3. replace cfg(debug_assertions) with cfg(feature = "dev-connector")
            4. move connector:default to capabilities-dev/dev-connector.json
@@ -964,7 +964,7 @@ The fallback is transparent -- `bridge.execute_js()` returns the same result reg
 
 The `webview_screenshot` tool uses a tiered approach:
 
-1. **xcap native capture** (cross-platform): Uses the [xcap](https://github.com/nashaofu/xcap) crate for pixel-accurate window capture on Windows, macOS, and Linux. Matches the window by title, captures via native OS APIs, then resizes (`maxWidth`) and encodes to PNG/JPEG/WebP via the `image` crate. Runs on a blocking thread to avoid stalling the Tokio runtime.
+1. **xcap native capture** (cross-platform): Uses the [xcap](https://github.com/nashaofu/xcap) crate for pixel-accurate window capture on Windows, macOS, and Linux. Matches the window by title, captures via native OS APIs, then resizes (`maxWidth`) and encodes to PNG/JPEG/WebP via the `image` crate. Without a smaller `maxWidth`, a protected capture larger than 16,000,000 pixels (e.g. a maximized 6K Retina window) is masked at full resolution and downscaled to fit, reported as `downscale` plus a `capture_downscaled` warning (0.17.12+); `capture_budget_exceeded` now means only a source no downscale can fit (over 50,000,000 pixels or an extreme aspect ratio). Runs on a blocking thread to avoid stalling the Tokio runtime.
 
 2. **snapdom fallback**: When xcap is unavailable (e.g. Wayland without permissions, CI environments), falls back to [snapdom](https://github.com/zumerlab/snapdom) (`@zumer/snapdom`) — a fast DOM-to-image library that captures exactly what the web engine renders. Loaded via dynamic `import()` or `window.snapdom` global. No CDN dependency, works fully offline.
 
