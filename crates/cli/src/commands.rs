@@ -1335,6 +1335,9 @@ pub(crate) fn screenshot_artifact(
         "devicePixelRatio": report.pointer("/viewport/devicePixelRatio").cloned().unwrap_or(Value::Null),
         "captureSource": report.get("captureSource").cloned().unwrap_or(Value::Null),
         "protectedArtifactId": report.get("artifactId").cloned().unwrap_or(Value::Null),
+        // 0.17.12: an over-budget capture (a maximized Retina window) is
+        // downscaled; record by how much next to the file.
+        "downscale": report.get("downscale").cloned().unwrap_or(Value::Null),
     })
 }
 
@@ -1483,7 +1486,7 @@ fn screenshot_fallback_note(fallback: Option<&Value>) -> Option<String> {
 }
 
 /// One line per plugin screenshot warning, e.g. `page_hidden: ...`.
-fn screenshot_warning_messages(warnings: &Value) -> Vec<String> {
+pub(crate) fn screenshot_warning_messages(warnings: &Value) -> Vec<String> {
     warnings
         .as_array()
         .into_iter()
@@ -2747,6 +2750,48 @@ mod tests {
     }
 
     #[test]
+    fn budget_downscale_is_reported_in_the_output_artifact_and_warnings() {
+        // Inter, Hub 1.0.294: a maximized 6K Retina window (6016x3384 px)
+        // is downscaled by the plugin instead of failing; the CLI keeps
+        // the report and prints its warning.
+        let downscale = json!({
+            "applied": true, "reason": "capture_budget", "scale": 0.8865,
+            "originalPx": {"width": 6016.0, "height": 3384.0},
+            "imagePx": {"width": 5333, "height": 3000}, "maxPixels": 16_000_000,
+        });
+        let report = json!({
+            "artifactId": "inst:artifact:1",
+            "captureSource": "webview_native",
+            "image": {"widthPx": 5333, "heightPx": 3000, "mimeType": "image/png"},
+            "viewport": {"widthCss": 3008.0, "heightCss": 1692.0, "devicePixelRatio": 2.0},
+            "downscale": downscale.clone(),
+            "warnings": [{"code": "capture_downscaled", "message": "the 6016x3384 px capture exceeds the budget"}],
+            "base64": "AAAA",
+        });
+        let written = super::ArtifactWrite {
+            path: std::path::PathBuf::from("/tmp/big.png"),
+            requested_path: std::path::PathBuf::from("/tmp/big.png"),
+            resolved_from_collision: false,
+            overwrote: false,
+        };
+        let artifact = super::screenshot_artifact(&report, &written, &[0u8; 16], "png", None);
+        assert_eq!(artifact["downscale"], downscale);
+        assert_eq!(artifact["width"], 5333);
+        let out = super::source_screenshot_output(
+            report.clone(),
+            Some("/tmp/big.png"),
+            Some(&[0u8; 16]),
+            false,
+            Some(artifact),
+        );
+        assert_eq!(out["downscale"], downscale);
+        assert_eq!(out["width"], 5333);
+        let messages = super::screenshot_warning_messages(&out["warnings"]);
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].starts_with("capture_downscaled: the 6016x3384 px"));
+    }
+
+    #[test]
     fn screenshot_output_has_one_shape_for_every_source() {
         // R2: the default capture and `--source window_native` printed
         // different fields. Both now carry the same top-level keys.
@@ -2828,7 +2873,8 @@ mod tests {
         assert_eq!(default["artifact"]["artifactId"], "shot_a");
         // 0.17.8: `--bring-to-front`/`--source` printed an 11-key artifact
         // whose id was the plugin's `inst:artifact:..`; the default printed
-        // 25 keys with `shot_<stem>`. Both now use `screenshot_artifact`.
+        // 25 keys with `shot_<stem>`. Both now use `screenshot_artifact`
+        // (26 keys since 0.17.12 added `downscale`).
         let default_artifact =
             super::screenshot_artifact(&report, &artifact, &[0u8; 2048], "png", None);
         let keys = |v: &serde_json::Value| {
@@ -2837,7 +2883,7 @@ mod tests {
             k
         };
         assert_eq!(keys(&explicit["artifact"]), keys(&default_artifact));
-        assert_eq!(keys(&default_artifact).len(), 25);
+        assert_eq!(keys(&default_artifact).len(), 26);
         assert_eq!(explicit["artifact"]["artifactId"], "shot_b");
         assert_eq!(default_artifact["artifactId"], "shot_a");
         assert_eq!(

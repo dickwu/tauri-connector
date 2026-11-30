@@ -1,7 +1,7 @@
 use super::geometry::{mapping, rect_pixels};
 use super::{
-    Geometry, MAX_ENCODED_BYTES, MAX_RAW_BYTES, PixelOrder, Probe, RawFrame, RectCss,
-    check_dimensions, elapsed_stage,
+    Geometry, MAX_ENCODED_BYTES, MAX_RAW_BYTES, PixelOrder, Probe, RawFrame, RectCss, budget_width,
+    check_dimensions, elapsed_stage, resized_height,
 };
 use image::{ImageEncoder, Rgba, RgbaImage};
 use serde_json::{Value, json};
@@ -96,6 +96,14 @@ pub(super) fn protect(
     let started = Instant::now();
     let mut image = decode(frame)?;
     let decode_timing = elapsed_stage(started);
+    // The output budget acts like a maxWidth: an over-budget crop (a
+    // maximized Retina window) is downscaled instead of refused.
+    let natural = mapping(&probe.viewport, image.width(), image.height(), target, None)?;
+    let fitted = budget_width(natural.crop_px[2], natural.crop_px[3])?;
+    let max_width = match max_width {
+        Some(max) => Some(max.min(fitted)),
+        None => (fitted < natural.crop_px[2]).then_some(fitted),
+    };
     let geometry = mapping(
         &probe.viewport,
         image.width(),
@@ -119,9 +127,7 @@ pub(super) fn protect(
     let [x, y, width, height] = geometry.crop_px;
     let mut image = image::imageops::crop_imm(&image, x, y, width, height).to_image();
     if let Some(max) = max_width.filter(|max| *max < width) {
-        let new_height = (f64::from(height) * f64::from(max) / f64::from(width))
-            .round()
-            .max(1.0) as u32;
+        let new_height = resized_height(width, height, max);
         // Nearest filtering cannot bleed adjacent unmasked pixels into masks.
         image = image::imageops::resize(
             &image,

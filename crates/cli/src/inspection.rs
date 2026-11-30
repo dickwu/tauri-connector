@@ -390,6 +390,11 @@ pub async fn screenshot(
         }
         None => (None, None),
     };
+    if let Some(warnings) = report.get("warnings") {
+        for message in crate::commands::screenshot_warning_messages(warnings) {
+            eprintln!("warning: {message}");
+        }
+    }
     print_json(&crate::commands::source_screenshot_output(
         report,
         output,

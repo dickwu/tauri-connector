@@ -23,9 +23,17 @@ use tokio::sync::oneshot;
 
 pub use geometry::{Geometry, RectCss, Viewport};
 
+/// Output budget: every image handed out has at most this many pixels.
+/// Larger viewports (a maximized window on a 6K Retina display is
+/// 6016x3384) are downscaled to fit instead of failing.
 pub(super) const MAX_PIXELS: u64 = 16_000_000;
-#[cfg(feature = "capture-codec")]
-pub(super) const MAX_RAW_BYTES: usize = 64 * 1024 * 1024;
+/// Source budget: the largest native frame accepted for masking and
+/// downscaling. Only frames beyond this (or ones no downscale can fit into
+/// `MAX_PIXELS`) fail with `capture_budget_exceeded`.
+pub(super) const MAX_SOURCE_PIXELS: u64 = 50_000_000;
+/// Raw bytes of a source frame (`MAX_SOURCE_PIXELS` RGBA plus row padding).
+#[cfg_attr(not(feature = "capture-codec"), allow(dead_code))]
+pub(super) const MAX_RAW_BYTES: usize = 256 * 1024 * 1024;
 pub(super) const MAX_ENCODED_BYTES: usize = 16 * 1024 * 1024;
 static CAPTURES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 static NATIVE_CALLBACKS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
@@ -146,11 +154,105 @@ fn finish_callback(callback: &Callback, value: Result<RawFrame, String>) {
     }
 }
 
+/// Bounds a source frame before allocating for it. Frames between
+/// `MAX_PIXELS` and `MAX_SOURCE_PIXELS` are accepted and downscaled later.
 fn check_dimensions(width: u32, height: u32) -> Result<(), String> {
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS {
-        Err("capture_budget_exceeded: image dimensions".into())
+    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_SOURCE_PIXELS {
+        Err(format!(
+            "capture_budget_exceeded: image dimensions {width}x{height} exceed the {MAX_SOURCE_PIXELS}-pixel source limit"
+        ))
     } else {
         Ok(())
+    }
+}
+
+/// Height of a `width`x`height` image resized to `new_width`, aspect kept.
+pub(super) fn resized_height(width: u32, height: u32, new_width: u32) -> u32 {
+    (f64::from(height) * f64::from(new_width) / f64::from(width))
+        .round()
+        .max(1.0) as u32
+}
+
+/// The largest width at which a `width`x`height` image, resized with its
+/// aspect ratio kept, fits the `MAX_PIXELS` output budget. Unchanged when it
+/// already fits; an error only when no downscale can fit (an extreme aspect
+/// ratio) or the source itself is beyond `MAX_SOURCE_PIXELS`.
+pub(super) fn budget_width(width: u32, height: u32) -> Result<u32, String> {
+    check_dimensions(width, height)?;
+    if u64::from(width) * u64::from(height) <= MAX_PIXELS {
+        return Ok(width);
+    }
+    let ideal = (MAX_PIXELS as f64 * f64::from(width) / f64::from(height)).sqrt();
+    let mut fitted = (ideal.floor() as u32).clamp(1, width);
+    while fitted > 1
+        && u64::from(fitted) * u64::from(resized_height(width, height, fitted)) > MAX_PIXELS
+    {
+        fitted -= 1;
+    }
+    if u64::from(fitted) * u64::from(resized_height(width, height, fitted)) > MAX_PIXELS {
+        return Err(format!(
+            "capture_budget_exceeded: image dimensions {width}x{height} cannot be downscaled into the {MAX_PIXELS}-pixel budget"
+        ));
+    }
+    Ok(fitted)
+}
+
+/// `downscale` report of a protected capture: whether the output budget
+/// (not a caller's `maxWidth`) reduced the image, by how much, and the size
+/// the captured region had at the device pixel ratio.
+pub(crate) fn downscale_report(
+    geometry: &Geometry,
+    image: (u32, u32),
+    device_pixel_ratio: f64,
+    budget_applied: bool,
+) -> Value {
+    let to_image = geometry.css_to_image[0];
+    let original = if to_image > 0.0 && device_pixel_ratio.is_finite() && device_pixel_ratio > 0.0 {
+        let factor = device_pixel_ratio / to_image;
+        (
+            (f64::from(image.0) * factor).round(),
+            (f64::from(image.1) * factor).round(),
+        )
+    } else {
+        (f64::from(image.0), f64::from(image.1))
+    };
+    let scale = if original.0 > 0.0 {
+        ((f64::from(image.0) / original.0) * 10_000.0).round() / 10_000.0
+    } else {
+        1.0
+    };
+    json!({
+        "applied": budget_applied,
+        "reason": if budget_applied { json!("capture_budget") } else { Value::Null },
+        "scale": scale,
+        "originalPx": {"width": original.0, "height": original.1},
+        "imagePx": {"width": image.0, "height": image.1},
+        "maxPixels": MAX_PIXELS,
+    })
+}
+
+/// The `capture_downscaled` warning for a budget-driven downscale.
+pub(crate) fn downscale_warning(report: &Value) -> Option<Value> {
+    if report["applied"] != json!(true) {
+        return None;
+    }
+    let px = |key: &str, axis: &str| report[key][axis].as_f64().unwrap_or(0.0);
+    Some(json!({
+        "code": "capture_downscaled",
+        "message": format!(
+            "the {}x{} px capture exceeds the {MAX_PIXELS}-pixel budget, so it was downscaled to {}x{} (scale {}); pass maxWidth for a smaller image, or capture a smaller window or target for full resolution",
+            px("originalPx", "width"), px("originalPx", "height"),
+            px("imagePx", "width"), px("imagePx", "height"), report["scale"]
+        ),
+    }))
+}
+
+/// Whether the output budget, rather than a caller's `maxWidth`, set the
+/// size of a crop of `crop` source pixels.
+pub(crate) fn budget_binds(crop: (u32, u32), max_width: Option<u32>) -> bool {
+    match budget_width(crop.0, crop.1) {
+        Ok(fitted) => fitted < crop.0 && max_width.is_none_or(|max| max > fitted),
+        Err(_) => false,
     }
 }
 
@@ -204,7 +306,9 @@ where
         if !native_width.is_finite() || !native_height.is_finite() || native_width>f64::from(u32::MAX) || native_height>f64::from(u32::MAX) {
             return Err("capture_budget_exceeded: viewport dimensions".into());
         }
-        check_dimensions(native_width as u32,native_height as u32)?;
+        // Over-budget viewports (a maximized Retina window) are downscaled
+        // after masking; only a frame no downscale can fit fails here.
+        budget_width(native_width as u32,native_height as u32)?;
         if !before.uncovered_reasons.is_empty() {
             return Err(format!("redaction_unavailable: {}", before.uncovered_reasons.join(",")));
         }
@@ -234,6 +338,16 @@ where
             };
             match result {
                 Ok((png, geometry, width, height, mut timings)) => {
+                    let crop_px = (geometry.crop_px[2], geometry.crop_px[3]);
+                    // DOM rendering applies the budget in the page (it
+                    // renders below the device pixel ratio); native frames
+                    // are downscaled after masking.
+                    let budget_applied = budget_binds(crop_px, request.max_width)
+                        || (*source == CaptureSource::DomRendering
+                            && geometry.css_to_image[0] < before.viewport.device_pixel_ratio * 0.999
+                            && request.max_width.is_none_or(|max| max > width));
+                    let downscale = downscale_report(&geometry, (width, height), before.viewport.device_pixel_ratio, budget_applied);
+                    let warnings: Vec<Value> = downscale_warning(&downscale).into_iter().collect();
                     validate().await?;
                     timings["capture"]=capture_timing;
                     timings["protectedMemoryStore"]=not_applicable_stage("caller_owned_retention");
@@ -251,6 +365,7 @@ where
                             "maskFingerprint":crate::runtime::manifest::content_hash(serde_json::to_string(&before.sensitive_rects).map_err(|_|"mask_serialization_failed")?.as_bytes()),
                             "uncoveredReasons":[]},
                         "consistency":{"status":"stable_context","atomic":false,"viewportSettled":viewport_settled},
+                        "downscale":downscale,"warnings":warnings,
                         "sideEffects":[],"fallbacks":fallbacks,"timings":timings,
                         "sourceSelection":source_selection(request.source, sources, *source)
                     }) });

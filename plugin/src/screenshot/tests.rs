@@ -82,8 +82,12 @@ fn invalid_or_unproven_geometry_fails_closed() {
 #[test]
 fn oversized_native_dimensions_are_rejected_before_allocating() {
     assert!(super::check_dimensions(u32::MAX, u32::MAX).is_err());
-    assert!(super::check_dimensions(4096, 4096).is_err());
-    assert!(super::check_dimensions(4097, 4096).is_err());
+    assert!(super::check_dimensions(0, 4096).is_err());
+    // A 6K Retina viewport is a valid source frame; it is downscaled later.
+    assert!(super::check_dimensions(6016, 3384).is_ok());
+    assert!(super::check_dimensions(8000, 6250).is_ok());
+    let error = super::check_dimensions(8001, 6250).unwrap_err();
+    assert!(error.starts_with("capture_budget_exceeded: image dimensions 8001x6250"));
 }
 
 #[tokio::test]
@@ -236,8 +240,114 @@ fn native_bgra_premultiplication_and_stride_are_normalized() {
 
 #[test]
 fn pixel_budget_uses_the_specified_sixteen_million_pixel_boundary() {
-    assert!(super::check_dimensions(4000, 4000).is_ok());
-    assert!(super::check_dimensions(4001, 4000).is_err());
+    assert_eq!(super::budget_width(4000, 4000).unwrap(), 4000);
+    let fitted = super::budget_width(4001, 4000).unwrap();
+    assert!(fitted < 4001);
+    assert!(u64::from(fitted) * u64::from(super::resized_height(4001, 4000, fitted)) <= 16_000_000);
+}
+
+#[test]
+fn over_budget_retina_viewports_downscale_instead_of_failing() {
+    // Inter, Hub 1.0.294: a maximized window on a 6K display, 3008x1692 CSS
+    // at devicePixelRatio 2, failed with `capture_budget_exceeded`.
+    for (width, height) in [(6016, 3384), (6016, 3200), (5120, 2880 * 2), (7680, 4320)] {
+        let fitted = super::budget_width(width, height).unwrap();
+        let fitted_height = super::resized_height(width, height, fitted);
+        assert!(fitted < width, "{width}x{height}");
+        assert!(u64::from(fitted) * u64::from(fitted_height) <= 16_000_000);
+        // As large as the budget allows: one more column would not fit.
+        let next = fitted + 1;
+        assert!(
+            u64::from(next) * u64::from(super::resized_height(width, height, next)) > 16_000_000
+        );
+        let aspect = f64::from(width) / f64::from(height);
+        let kept = f64::from(fitted) / f64::from(fitted_height);
+        assert!((aspect - kept).abs() * f64::from(fitted_height) <= 1.0);
+    }
+    assert_eq!(super::budget_width(6016, 3384).unwrap(), 5333);
+    // Only frames no downscale can fit still fail.
+    assert!(super::budget_width(1, 20_000_000).is_err());
+    assert!(super::budget_width(10_000, 10_000).is_err());
+}
+
+#[test]
+fn downscale_report_states_scale_and_original_size() {
+    let retina = Viewport {
+        width_css: 3008.0,
+        height_css: 1692.0,
+        ..viewport()
+    };
+    let geometry = mapping(&retina, 6016, 3384, None, Some(5333)).unwrap();
+    let report = super::downscale_report(&geometry, (5333, 3000), 2.0, true);
+    assert_eq!(report["applied"], true);
+    assert_eq!(report["reason"], "capture_budget");
+    assert_eq!(report["originalPx"]["width"], 6016.0);
+    assert_eq!(report["originalPx"]["height"], 3384.0);
+    assert_eq!(report["imagePx"]["width"], 5333);
+    assert_eq!(report["scale"], 0.8865);
+    assert_eq!(report["maxPixels"], 16_000_000);
+    let warning = super::downscale_warning(&report).unwrap();
+    assert_eq!(warning["code"], "capture_downscaled");
+    assert!(warning["message"].as_str().unwrap().contains("6016x3384"));
+    let full = mapping(&viewport(), 1600, 1200, None, None).unwrap();
+    let report = super::downscale_report(&full, (1600, 1200), 2.0, false);
+    assert_eq!(report["applied"], false);
+    assert_eq!(report["scale"], 1.0);
+    assert!(super::downscale_warning(&report).is_none());
+    // A caller's smaller maxWidth is not a budget downscale.
+    assert!(super::budget_binds((6016, 3384), None));
+    assert!(!super::budget_binds((6016, 3384), Some(1200)));
+    assert!(super::budget_binds((6016, 3384), Some(6000)));
+    assert!(!super::budget_binds((2600, 1600), None));
+}
+
+#[test]
+#[cfg(feature = "capture-codec")]
+fn maximized_retina_frame_is_masked_then_downscaled_into_the_budget() {
+    let (width, height) = (6016u32, 3384u32);
+    let frame = super::RawFrame::Bitmap {
+        bytes: [255, 23, 64, 255].repeat((width * height) as usize),
+        width,
+        height,
+        stride: width as usize * 4,
+        order: super::PixelOrder::Rgba,
+        premultiplied: false,
+        opaque: true,
+    };
+    let mut probe = probe();
+    probe.viewport.width_css = 3008.0;
+    probe.viewport.height_css = 1692.0;
+    probe.document_width = 3008.0;
+    probe.document_height = 1692.0;
+    probe.sensitive_rects = vec![RectCss {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 50.0,
+    }];
+    let (png, geometry, out_width, out_height, _) =
+        super::pixels::protect(frame, &probe, None, None).unwrap();
+    assert_eq!((out_width, out_height), (5333, 3000));
+    assert!(u64::from(out_width) * u64::from(out_height) <= 16_000_000);
+    assert!((geometry.css_to_image[0] - 5333.0 / 3008.0).abs() < 1e-9);
+    let image = image::load_from_memory(&png).unwrap().to_rgba8();
+    assert_eq!(image.dimensions(), (5333, 3000));
+    // The mask survives the downscale; unmasked pixels keep their colour.
+    assert_eq!(image.get_pixel(10, 10).0, [0, 0, 0, 255]);
+    assert_eq!(image.get_pixel(176, 87).0, [0, 0, 0, 255]);
+    assert_eq!(image.get_pixel(5000, 2900).0, [255, 23, 64, 255]);
+    // A caller's smaller maxWidth still wins.
+    let small = super::RawFrame::Bitmap {
+        bytes: [255, 23, 64, 255].repeat((width * height) as usize),
+        width,
+        height,
+        stride: width as usize * 4,
+        order: super::PixelOrder::Rgba,
+        premultiplied: false,
+        opaque: true,
+    };
+    let (_, _, w, h, _) = super::pixels::protect(small, &probe, None, Some(1200)).unwrap();
+    assert_eq!((w, h), (1200, 675));
 }
 
 #[test]

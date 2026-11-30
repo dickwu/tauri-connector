@@ -80,10 +80,19 @@
       const dpr = window.devicePixelRatio || 1;
       const fullWidth = document.documentElement.scrollWidth;
       const fullHeight = document.documentElement.scrollHeight;
-      if (fullWidth * fullHeight * dpr * dpr > 16000000 || width <= 0 || height <= 0)
+      if (width <= 0 || height <= 0 || fullWidth <= 0 || fullHeight <= 0)
         throw new Error('capture_budget_exceeded: DOM canvas extent');
+      // A document over the 16M-pixel budget at the device pixel ratio (a
+      // maximized Retina window, a long page) renders at a lower scale; the
+      // capture reports it as a budget downscale. Below a quarter of the
+      // CSS size the result is unusable, so that still fails.
+      let scale = dpr;
+      if (fullWidth * fullHeight * dpr * dpr > 16000000)
+        scale = Math.sqrt(16000000 / (fullWidth * fullHeight)) * 0.999;
+      if (!(scale >= Math.min(dpr, 1) * 0.25))
+        throw new Error('capture_budget_exceeded: DOM canvas extent (document too large to render even at a quarter scale)');
       // Use the existing host-bundled renderer, never a remote helper/import.
-      const snapshot = await capture(document.documentElement, {scale:dpr});
+      const snapshot = await capture(document.documentElement, {scale});
       const full = await snapshot.toCanvas();
       const sx = full.width / fullWidth;
       const sy = full.height / fullHeight;

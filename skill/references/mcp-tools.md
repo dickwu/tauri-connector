@@ -235,6 +235,8 @@ Legacy captures: If the page reports `document.visibilityState` `hidden` (window
 
 Since 0.17.5 every rich capture also returns `sourceSelection: {requested, order, selected, reason}` explaining the choice: `auto` selected `webview_native` (exact CSS viewport, no Screen Recording permission, window chrome or overlapping windows, same geometry as snapshot refs), `auto` fell back because earlier sources failed (see `fallbacks`), or the source was requested explicitly.
 
+**Large windows are downscaled (0.17.12+).** Every protected capture (the default, `webview_native`, `window_native`, `dom_rendering`, `--bring-to-front`, MCP `webview_screenshot`) returns at most 16,000,000 pixels. A larger capture -- a maximized window on a 6K Retina display is 3008x1692 CSS px at devicePixelRatio 2, i.e. 6016x3384 px -- is masked at full resolution, then downscaled with its aspect ratio kept (to 5333x3000 there) instead of failing with `capture_budget_exceeded: image dimensions`. The result reports `downscale: {applied, reason: "capture_budget", scale, originalPx, imagePx, maxPixels}` and a `capture_downscaled` warning; `geometry.cssToImage` already includes the scale, so mapping CSS rects onto the image stays correct. A smaller `maxWidth` still wins and is not reported as a budget downscale. For full resolution, capture a smaller window or a `target`/selector region. `capture_budget_exceeded` now means only a frame no downscale can fit: a source above 50,000,000 pixels, or an extreme aspect ratio.
+
 Rich `source: "window_native"` crops the macOS title bar band when the window reports no separate client area. `source: "dom_rendering"` needs `window.snapdom` (`import { snapdom } from '@zumer/snapdom'; window.snapdom = snapdom;`); the protected pipeline never imports modules, so without it the error is `capture_backend_unavailable` with that remedy.
 
 `target` is a structured strict locator and conflicts with legacy `selector`. Required masks must be applied before image output or artifact registration. If geometry cannot safely map sensitive regions, image delivery fails closed. The default does not focus, restore or scroll the window; authorized preparation must be reported. A screenshot/artifact failure does not change an already executed workflow result or authorize a replay.
@@ -243,7 +245,7 @@ Rich `source: "window_native"` crops the macOS title bar band when the window re
 |---|---|---|---|
 | `format` | string | `png` embedded, `jpeg` standalone | `png`, `jpeg`, `webp` -- pass it explicitly when the format matters |
 | `quality` | number | 80 | JPEG/WebP quality (0-100) |
-| `maxWidth` | number | | Max width in pixels (maintains aspect ratio) |
+| `maxWidth` | number | | Max width in pixels (maintains aspect ratio). Without it, captures over 16,000,000 pixels are downscaled to fit (see above) |
 | `windowId` | string | | Target window |
 | `selector` | string | | Optional CSS selector or `@eN` ref for element-scoped capture |
 | `save` | boolean | false | Save the capture as an artifact |
