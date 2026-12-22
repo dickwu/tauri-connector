@@ -255,6 +255,7 @@ Every tool is available via both the embedded MCP server (for Claude Code) and t
 | Identity | `app_identity` | `identity`, global `--app-instance-id` |
 | Health | `runtime_health` | `runtime-health [--depth runtime]` |
 | Bridge | `bridge_status` | `bridge` |
+| Resources | `resources` | `resources [list]`, `resources release <requestId>\|--all` |
 | IPC v2 capture | `ipc_capture` / `ipc_query` | `ipc capture start\|status\|stop`, `ipc query` |
 | Monitor | `ipc_monitor` | `ipc monitor` / `ipc unmonitor` |
 | Captured | `ipc_get_captured` | `ipc captured [-f filter]` |
@@ -521,7 +522,7 @@ Sections reported:
 Example output for the feature-gated pattern (all green):
 
 ```
-tauri-connector doctor v0.17.8
+tauri-connector doctor v0.17.12
 
 Plugin Setup
   ✓ Cargo dependency: tauri-plugin-connector = "0.17.12" (optional, feature-gated)
@@ -709,6 +710,7 @@ All commands use `{ id, type, ...params }` with snake_case types:
 | `locator` | `role`, `text`, `label`, `placeholder`, `alt`, `title`, `test_id`, `name`, `exact`, `first`, `last`, `nth`, `action`, `value`, `window_id` |
 | `window_list` / `window_info` / `window_resize` | `window_id`, `width`, `height` |
 | `backend_state` | -- |
+| `resources` | `action` (list/release), `request_id`, `all` |
 | `ipc_execute_command` | `command`, `args` |
 | `ipc_monitor` | `action` |
 | `ipc_get_captured` | `filter`, `limit`, `pattern`, `since` |
@@ -732,7 +734,7 @@ A Rust CLI with ref-based element addressing is also available:
 brew install dickwu/tap/tauri-connector
 
 # Or install the version-matched CLI from crates.io
-cargo install connector-cli --version 0.17.8 --locked
+cargo install connector-cli --version 0.17.12 --locked
 
 # Or build from source
 cargo build -p connector-cli --release
@@ -761,6 +763,8 @@ tauri-connector find "Submit" -s text          # Find elements
 tauri-connector dom                  # Cached DOM from frontend
 tauri-connector logs -n 10           # Console logs
 tauri-connector state                # App metadata
+tauri-connector resources            # List resource quarantines
+tauri-connector resources release <requestId>  # Release one after checking the app (--all: every one)
 tauri-connector resize 1024 768      # Resize window
 tauri-connector ipc exec greet -a '{"name":"world"}'  # IPC command
 tauri-connector ipc monitor          # Start IPC monitoring
