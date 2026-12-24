@@ -20,18 +20,20 @@ pub struct Target {
 
 pub fn target(cli: &Cli) -> Result<Target, String> {
     let run = workflow_run(&cli.command);
+    let explicit = cli
+        .app_instance_id
+        .clone()
+        .or_else(|| discovery::env_value("TAURI_CONNECTOR_APP_INSTANCE_ID"));
     let remembered = run.and_then(|run| {
         identity_binding::load(run.id()).unwrap_or_else(|error| {
-            if matches!(run, WorkflowRun::Change(_)) {
+            // An instance the caller names is used instead of the binding, so
+            // there is nothing to warn about.
+            if matches!(run, WorkflowRun::Change(_)) && explicit.is_none() {
                 eprintln!("Handle binding unavailable: {error}");
             }
             None
         })
     });
-    let explicit = cli
-        .app_instance_id
-        .clone()
-        .or_else(|| discovery::env_value("TAURI_CONNECTOR_APP_INSTANCE_ID"));
     let options = ConnectionOptions {
         cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         host: cli.host.clone(),
