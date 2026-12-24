@@ -804,7 +804,9 @@ mod tests {
         assert!(shot.get("saveWarning").is_none());
         let manifest = state.artifacts_dir().join("manifest.jsonl");
         let entries = std::fs::read_to_string(&manifest).unwrap();
-        assert!(entries.contains(path));
+        // The manifest is JSON, so a Windows path is written with its backslashes escaped.
+        let listed = serde_json::to_string(path).unwrap();
+        assert!(entries.contains(&listed[1..listed.len() - 1]), "{entries}");
 
         let blocked = manifest.join("below");
         let args = json!({"save": true, "outputDir": blocked, "includeImage": false});

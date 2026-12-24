@@ -1221,7 +1221,8 @@ mod tests {
         /// The repair for the check whose label contains `label`.
         fn fix(&self, label: &str) -> String {
             let mut checks = self.checks.iter();
-            let check = checks.find(|check| check.label.replace('\\', "/").contains(label));
+            let label = label.replace('\\', "/");
+            let check = checks.find(|check| check.label.replace('\\', "/").contains(&label));
             let fix = check.and_then(|check| check.fix.clone());
             fix.unwrap_or_else(|| panic!("no fix for {label:?}: {:?}", self.problems()))
         }

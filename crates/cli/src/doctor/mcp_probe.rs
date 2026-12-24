@@ -213,6 +213,12 @@ mod tests {
         assert!(error.contains("timed out"), "{error}");
         drop(listener);
         let error = probe_mcp_streamable("127.0.0.1", port).await.err().unwrap();
-        assert!(error.to_lowercase().contains("refused"), "{error}");
+        // Windows drops the connection attempt to a closed local port instead of
+        // refusing it, so the probe reports its timeout there.
+        let error = error.to_lowercase();
+        assert!(
+            error.contains("refused") || (cfg!(windows) && error.contains("timed out")),
+            "{error}"
+        );
     }
 }

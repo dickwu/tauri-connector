@@ -613,7 +613,8 @@ test('Enter and Space do what the real keys do, once', async () => {
     [form(`<input id="t"><input id="must" required>${button}`), 'Enter', 'click'],
     [form(`<input id="t" type="checkbox">${button}`)],
     [form('<input id="t" type="checkbox"><input>'), 'Enter', null],
-    [form(`<select id="t"><option>a</option></select>${button}`)],
+    // Enter on a <select> submits its form on macOS only.
+    [form(`<select id="t"><option>a</option></select>${button}`), 'Enter', process.platform === 'darwin' ? 'submit' : null],
     [form(`<input id="t" onkeydown="return false">${button}`), 'Enter', null],
     [form(`<input id="t" onkeypress="return false">${button}`), 'Enter', null],
     ['<input id="t">', 'Enter', null],

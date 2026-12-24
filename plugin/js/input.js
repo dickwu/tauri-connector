@@ -230,7 +230,10 @@
     const click = n => { if (!seen.clicks.has(n)) n.click(); };
     const clicked = 'button, summary, input:is([type="button"], [type="submit"], [type="reset"], [type="image"], [type="file"], [type="color"])';
     if (node.matches(clicked + (key === 'Enter' ? ', a[href], area[href]' : ', input:is([type="checkbox"], [type="radio"])'))) return click(node);
-    const form = key === 'Enter' && node.matches('input, select') && node.form;
+    // On Linux and Windows, Enter on a <select> opens its list and leaves the form
+    // alone; on macOS it submits the form, as Enter in a text field does.
+    const selects = node.matches('select') && /^Mac/.test(navigator.platform) ? ', select' : '';
+    const form = key === 'Enter' && node.matches('input' + selects) && node.form;
     if (!form || seen.submit || seen.invalid) return;
     // The first submit button acts for the form, also from outside of it, and
     // a disabled one blocks it. A form without one submits by itself if it has
@@ -291,7 +294,11 @@
       await null;
     }
     // Space clicks when it is released, whatever became of its keypress.
-    if (await send('keyup', parsed) && space && down && at() === node) activate(node, key, seen);
+    // Chromium outside macOS opens a <select> list on Enter and keeps the keyup
+    // until that list closes, so the page does not get the keyup now.
+    const heldKeyup = enter && node.matches('select') && !/^Mac/.test(navigator.platform) && /Chrome\//.test(navigator.userAgent);
+    const up = heldKeyup ? down : await send('keyup', parsed);
+    if (up && space && down && at() === node) activate(node, key, seen);
     if (root) for (const type of ['click', 'submit', 'invalid']) root.removeEventListener(type, see, true);
     if (seen.submit || seen.clicks.size) result.defaultAction = seen.submit ? 'submit' : 'click';
     if (seen.invalid && !seen.submit) result.warning = 'The form was not submitted, because ' + nameOf(seen.invalid) + ' is invalid: ' + seen.invalid.validationMessage;
