@@ -3,7 +3,7 @@
  *  --level / -l   Filter by log level (log, warn, error, info, debug)
  *  --pattern / -p Filter messages by regex pattern
  */
-import { send } from './connector';
+import { printWarnings, sendOrExit } from './connector.ts';
 
 // Parse --level / -l and --pattern / -p from CLI args
 function getFlag(args: string[], long: string, short: string): string | undefined {
@@ -29,24 +29,17 @@ const positional = argv.filter((a, i) => {
 const lines = parseInt(positional[0] || '20', 10);
 const filter = positional[1] || undefined;
 
-const resp = await send(
-  {
-    type: 'console_logs',
-    lines,
-    ...(filter ? { filter } : {}),
-    ...(level ? { level } : {}),
-    ...(pattern ? { pattern } : {}),
-    window_id: 'main',
-  },
-  5000,
-) as { result?: { logs?: Array<{ level: string; message: string }> }; error?: string };
+const result = await sendOrExit({
+  type: 'console_logs',
+  lines,
+  ...(filter ? { filter } : {}),
+  ...(level ? { level } : {}),
+  ...(pattern ? { pattern } : {}),
+  window_id: 'main',
+}) as { logs?: Array<{ level: string; message: string }> } | null;
+printWarnings(result);
 
-if (resp.error) {
-  console.error('Error:', resp.error);
-  process.exit(1);
-}
-
-const logs = resp.result?.logs || [];
+const logs = result?.logs || [];
 for (const l of logs) {
   console.log(`[${l.level}] ${l.message}`);
 }

@@ -1,5 +1,7 @@
 // This expression returns the page-local workflow dispatcher. All arguments are
 // supplied as serialized JSON by dom.rs; no user data is interpolated as code.
+// mod.rs puts `connectorClick` and `connectorInput` in its scope, so that a step
+// acts on the page the way the single commands do.
 (() => {
   'use strict';
   const slot = '__TAURI_CONNECTOR_WORKFLOW_V1__';
@@ -9,14 +11,15 @@
   if (!semantic) throw new Error("Trusted semantic runtime is missing");
   const semanticVersion = semantic.version;
   const pageEpoch = window.__CONNECTOR_BOOTSTRAP__?.pageEpoch || crypto.randomUUID();
+  const clock = window.__CONNECTOR_BOOTSTRAP__?.now ?? Date.now;
   const observations = new Map();
   const normalize = value => String(value || '').replace(/\s+/gu, ' ').trim();
-  const fail = (code, message, stage = 'preparing') => {
-    const error = new Error(message);
-    error.code = code;
-    error.stage = stage;
-    throw error;
+  const fail = (code, message, stage = 'preparing', reason) => {
+    throw Object.assign(new Error(message), { code, stage, reason });
   };
+  // These can pass by themselves: an animation shows an element twice for a
+  // moment, a dialog still covers the page, or a busy page is slow to search.
+  const temporary = new Set(['target_not_found', 'not_actionable', 'ambiguous_target', 'semantic_budget_exceeded']);
   const literal = value => value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, 'literal') ? value.literal : value;
   const string = (value, field, nonempty = false) => {
     value = literal(value);
@@ -26,7 +29,7 @@
   };
   const coverage = {
     correlation: 'state_only', businessPersistence: 'unobserved',
-    observation: 'document_dom_and_input_events', shadowDom: 'unsupported',
+    observation: 'document_dom', shadowDom: 'unsupported',
     iframe: 'unsupported', nativeInput: 'unsupported',
     accessibleName: semantic.coverage.name, semanticVersion
   };
@@ -37,10 +40,10 @@
   const text = element => normalize(element.textContent);
   const name = semantic.getAccessibleName;
   const role = semantic.getRole;
-  function resolve(locator, allowMissing = false) {
+  function resolve(locator, until, allowMissing = false) {
     // Strict workflow policy wraps the same semantic resolver used by inspection.
-    const candidates = semantic.resolveCandidates(locator);
-    if (candidates.length > 1) fail('ambiguous_target', `Strict locator matched ${candidates.length} elements`, 'locating');
+    const candidates = semantic.resolveCandidates(locator, document, { limit: 1, timeoutMs: Math.max(1, until - performance.now()) });
+    if (candidates.length > 1) fail('ambiguous_target', 'Strict locator matched more than one element', 'locating');
     if (!candidates.length) {
       if (allowMissing) return null;
       fail('target_not_found', 'Strict locator matched no element', 'locating');
@@ -50,11 +53,23 @@
   const visible = semantic.isVisible;
   const enabled = semantic.isEnabled;
   const editable = semantic.isEditable;
-  function actionable(element, edit = false) {
-    if (!semantic.checkActionability(element, edit ? 'fill' : 'click').actionable)
-      fail('not_actionable', 'Target must be visible, enabled, unobstructed and editable for input', 'locating');
+  const unreachable = { disabled: 'Target is disabled', not_visible: 'Target is not visible', covered: 'Another element covers the target',
+    outside_viewport: 'Target is outside the viewport and scrolling did not bring it into view' };
+  // Scrolls the target to where a user can act on it, or says why nobody can.
+  function reach(element, op) {
+    let { reason } = semantic.checkActionability(element), hit;
+    // The click helper scrolls if it has to, and knows which part of a clipped
+    // box or a wrapped link the pointer can hit.
+    if (reason === 'covered' || reason === 'outside_viewport' || op === 'click' && !reason) {
+      const aim = connectorClick(element, { aim: true });
+      reason = aim.reason ?? (aim.mismatch ? 'covered' : null);
+      hit = aim.hit;
+    }
+    if (!reason) return;
+    const by = hit ? `: <${hit.tagName.toLowerCase()}${hit.id ? ` id="${hit.id}"` : ''}>` : '';
+    fail('not_actionable', unreachable[reason] + by, 'locating', reason);
   }
-  const valueOf = element => 'value' in element ? element.value : element.isContentEditable ? element.textContent : null;
+  const valueOf = element => !element ? undefined : 'value' in element ? element.value : element.isContentEditable ? element.textContent : null;
   const sensitive = semantic.isSensitive;
   function pointer(data, path) {
     if (path === '') return { exists: true, value: data };
@@ -72,15 +87,16 @@
     const keys = Object.keys(a);
     return keys.length === Object.keys(b).length && keys.every(key => Object.prototype.hasOwnProperty.call(b, key) && sameValue(a[key], b[key]));
   }
-  function evaluate(condition, results = {}, depth = 0, budget = { nodes: 0 }) {
+  function evaluate(condition, results, until, depth = 0, budget = { nodes: 0 }) {
     if (!condition || typeof condition !== 'object') fail('invalid_spec', 'A condition is required', 'verifying');
     if (++budget.nodes > 100 || depth > 8) fail('invalid_spec', 'Condition tree limit exceeded', 'verifying');
     if ((condition.semantics && condition.semantics !== 'current_state') || (condition.observation && condition.observation !== 'current_state')) fail('unsupported_condition', 'Only current_state DOM conditions are supported', 'verifying');
     if (['all', 'any'].includes(condition.kind)) {
       if (!Array.isArray(condition.conditions) || !condition.conditions.length) fail('invalid_spec', 'Condition groups must be nonempty', 'verifying');
-      const children = condition.conditions.map(child => evaluate(child, results, depth + 1, budget));
+      const children = condition.conditions.map(child => evaluate(child, results, until, depth + 1, budget));
       const matchedBranches = children.flatMap((child, index) => child.satisfied ? [index] : []);
-      return { satisfied: condition.kind === 'all' ? matchedBranches.length === children.length : matchedBranches.length > 0,
+      const satisfied = condition.kind === 'all' ? matchedBranches.length === children.length : matchedBranches.length > 0;
+      return { satisfied, issue: satisfied ? undefined : children.find(child => child.issue)?.issue,
         lastObserved: { kind: condition.kind, matchedBranches, children: children.map(child => child.lastObserved) } };
     }
     if (condition.kind === 'result') {
@@ -93,7 +109,14 @@
       return { satisfied, lastObserved: { kind: 'result', exists: found.exists, valueType: found.exists ? typeof found.value : 'missing', satisfied } };
     }
     if (!['element', 'valueEquals', 'textContains', 'attributeEquals'].includes(condition.kind)) fail('unsupported_condition', `Unsupported condition kind: ${condition.kind}`, 'verifying');
-    const element = resolve(condition.target, true);
+    let element;
+    try { element = resolve(condition.target, until, true); }
+    catch (error) {
+      if (!temporary.has(error.code)) throw error;
+      // Nobody can tell yet, so it is not true yet, whatever state it asks for.
+      return { satisfied: false, issue: { code: error.code, stage: error.stage, message: error.message },
+        lastObserved: { kind: condition.kind, state: condition.state, matched: false, satisfied: false, target: null } };
+    }
     let satisfied = false;
     if (condition.kind === 'element') {
       if (!['visible', 'hidden', 'attached', 'detached', 'enabled', 'editable'].includes(condition.state)) fail('unsupported_condition', 'Unsupported element state', 'verifying');
@@ -119,9 +142,6 @@
     observations.delete(id);
     observation.observer?.disconnect();
     clearTimeout(observation.expiry);
-    clearInterval(observation.poller);
-    document.removeEventListener('input', observation.sample, true);
-    document.removeEventListener('change', observation.sample, true);
     return true;
   }
   function checkContext(args, observation) {
@@ -131,7 +151,11 @@
     if (expected.origin !== undefined && expected.origin !== location.origin) fail('target_changed', 'Page origin has changed', 'preparing');
     if (observation && ((expected.appInstanceId !== undefined && expected.appInstanceId !== observation.context.appInstanceId) || (expected.windowId !== undefined && expected.windowId !== observation.context.windowId))) fail('target_changed', 'Application or window identity has changed', 'preparing');
   }
-  function observe(args) {
+  function sample(observation, until) {
+    observation.sampleCount++;
+    return evaluate(observation.condition, observation.results, until);
+  }
+  function observe(args, until) {
     checkContext(args);
     const id = string(args.observationId, 'observationId', true);
     if (observations.has(id)) fail('observation_failed', 'Observation identifier is already active');
@@ -141,32 +165,18 @@
     const observation = {
       context: { appInstanceId: string(args.context?.appInstanceId, 'context.appInstanceId', true), windowId: string(args.context?.windowId, 'context.windowId', true), pageEpoch, semanticVersion, origin: location.origin },
       deadline: performance.now() + timeoutMs, condition: args.condition || null, results: args.results || {},
-      mutationCount: 0, sampleCount: 0, last: null, sampleError: null, trueSince: null, dispatched: new Map()
-    };
-    observation.sample = () => {
-      observation.sampleCount++;
-      if (!observation.condition) return;
-      try {
-        observation.last = evaluate(observation.condition, observation.results);
-        observation.sampleError = null;
-        if (observation.last.satisfied) observation.trueSince ??= performance.now();
-        else observation.trueSince = null;
-      } catch (error) { observation.sampleError = error; observation.trueSince = null; }
+      mutationCount: 0, sampleCount: 0, dispatched: new Map()
     };
     try {
-      observation.observer = new MutationObserver(records => {
-        observation.mutationCount = Math.min(Number.MAX_SAFE_INTEGER, observation.mutationCount + records.length);
-        observation.sample();
-      });
+      // Only counts, which tells later whether the page reacted at all. Checking
+      // a condition with every change would keep a busy page from its own work.
+      observation.observer = new MutationObserver(records => { observation.mutationCount += records.length; });
       observation.observer.observe(document.documentElement, { childList: true, attributes: true, characterData: true, subtree: true });
-      document.addEventListener('input', observation.sample, true);
-      document.addEventListener('change', observation.sample, true);
       observations.set(id, observation);
       observation.expiry = setTimeout(() => cleanup(id), timeoutMs);
-      observation.poller = setInterval(observation.sample, Math.min(100, timeoutMs));
-      observation.sample();
-      if (observation.sampleError) throw observation.sampleError;
-      return { ok: true, ready: true, observationId: id, context: observation.context, correlation: 'state_only', coverage, baseline: observation.last?.lastObserved || null };
+      // A condition that can never be checked stops the step before it is sent.
+      const baseline = observation.condition ? sample(observation, until).lastObserved : null;
+      return { ok: true, ready: true, observationId: id, context: observation.context, correlation: 'state_only', coverage, baseline };
     } catch (error) {
       if (!cleanup(id)) observation.observer?.disconnect();
       if (error.code) throw error;
@@ -180,42 +190,9 @@
       fail('observation_failed', 'Observation is missing, expired or cancelled');
     }
     checkContext(args, observation);
-    if (observation.sampleError) throw observation.sampleError;
     return observation;
   }
-  function fill(element, value, append, revalidate) {
-    const next = append ? valueOf(element) + value : value;
-    const inputType = append ? 'insertText' : 'insertReplacementText';
-    const event = new InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType, data: value });
-    if (!element.dispatchEvent(event)) fail('execution_failed', 'Application prevented input', 'executing');
-    revalidate();
-    if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
-      const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-      Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, next);
-    } else {
-      // Plain contenteditable is supported; complex editors may reject the
-      // observable value and require their own explicitly registered adapter.
-      element.textContent = next;
-    }
-    element.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType, data: value }));
-    element.dispatchEvent(new Event('change', { bubbles: true }));
-    if (valueOf(element) !== next) fail('execution_failed', 'Application did not retain the requested DOM value', 'executing');
-    return next;
-  }
-  function keyOptions(key) {
-    const parts = key.split('+');
-    const keyName = parts.pop();
-    const modifiers = new Set(parts);
-    if (!keyName || parts.some(part => !['Control', 'Alt', 'Shift', 'Meta'].includes(part))) fail('unsupported_feature', 'Unsupported key chord', 'preparing');
-    return { key: keyName === 'Space' ? ' ' : keyName, bubbles: true, cancelable: true, composed: true,
-      ctrlKey: modifiers.has('Control'), altKey: modifiers.has('Alt'), shiftKey: modifiers.has('Shift'), metaKey: modifiers.has('Meta') };
-  }
-  function keyEvents(element, options) {
-    const accepted = element.dispatchEvent(new KeyboardEvent('keydown', options));
-    element.dispatchEvent(new KeyboardEvent('keyup', options));
-    return accepted;
-  }
-  async function execute(args, state) {
+  async function execute(args, state, until) {
     const observation = active(args);
     const step = args.step || args.resolvedStep;
     if (!step || !['click', 'fill', 'type', 'press', 'query'].includes(step.op)) fail('unsupported_feature', 'DOM executor supports click, fill, type, press and query');
@@ -226,13 +203,13 @@
       return previous.result;
     }
     if (observation.dispatched.size >= 100) fail('resource_busy', 'Observation dispatch cache capacity reached');
-    let input;
-    if (step.op === 'fill' || step.op === 'type') input = string(step.value, 'step.value');
-    if (step.op === 'press') input = keyOptions(string(step.key, 'step.key', true));
-    const element = step.target ? resolve(step.target) : step.op === 'press' ? document.activeElement : null;
+    const typing = step.op === 'fill' || step.op === 'type';
+    const text = typing ? string(step.value, 'step.value') : undefined;
+    const key = step.op === 'press' ? string(step.key, 'step.key', true) : undefined;
+    const element = step.target ? resolve(step.target, until) : step.op === 'press' ? document.activeElement : null;
     if (!element) fail('target_not_found', 'No target or actual focus is available', 'locating');
-    if (step.op !== 'query') actionable(element, step.op === 'fill' || step.op === 'type');
-    const target = { ...description(element), windowId: observation.context.windowId };
+    const about = node => ({ ...description(node), windowId: observation.context.windowId });
+    const target = about(element);
     if (step.op === 'query') {
       if (sensitive(element, step.query?.kind === 'attribute' ? step.query.name : null)) fail('capability_unavailable', 'Sensitive field extraction requires an explicit host adapter', 'querying');
       let value;
@@ -242,6 +219,10 @@
       else fail('unsupported_feature', 'Unsupported query kind');
       return { ok: true, dispatched: false, data: { value, target }, coverage };
     }
+    // Without a target, a key goes to whatever has the focus, wherever that is.
+    // The field of a Monaco editor hides under its lines; users reach the editor.
+    if (step.target) reach(step.op !== 'click' && element.closest('.monaco-editor') || element, step.op);
+    if (clock() >= args.dispatchBeforeMs) fail('condition_timeout', 'The step ran out of time before it could be sent');
     // Reserve before the first side effect, including synchronous reentrancy
     // from application handlers. A duplicate can observe uncertainty but must
     // never dispatch again while the original request is completing.
@@ -250,59 +231,68 @@
         message: 'The original step is still completing', retryableBeforeDispatch: false }, coverage
     } });
     state.dispatched = true;
-    let result;
+    // What the locator means by now: handlers may render the target anew or give
+    // its node to another entity. A search that takes too long tells nothing.
+    const current = () => {
+      if (!step.target) return element;
+      try { return resolve(step.target, performance.now() + 1000, true); }
+      catch (error) { return error.code === 'semantic_budget_exceeded' ? element : null; }
+    };
+    let result, lost = false;
     try {
-      element.focus({ preventScroll: true });
-      // Focus handlers may replace or relabel a node. Recheck all constraints
-      // synchronously before sending the requested interaction to it.
-      if (step.target && resolve(step.target) !== element) fail('target_changed', 'Target changed while acquiring focus', 'executing');
-      actionable(element, step.op === 'fill' || step.op === 'type');
-      if (['fill', 'type', 'press'].includes(step.op) && document.activeElement !== element) fail('not_actionable', 'Target did not acquire focus', 'executing');
-      let data = { target, interactionMode: 'synthetic' };
-      let effectScope = 'ui_event_dispatch';
-      if (step.op === 'click') element.click();
-      else if (step.op === 'fill' || step.op === 'type') {
-        data.value = fill(element, input, step.op === 'type', () => {
-          if (resolve(step.target) !== element) fail('target_changed', 'Target changed during beforeinput', 'executing');
-          actionable(element, true);
-        });
-        effectScope = 'dom_value';
-      } else {
-        data.defaultPrevented = !keyEvents(element, input);
+      const late = () => clock() >= args.dispatchBeforeMs;
+      const unsent = () => {
+        state.dispatched = false;
+        fail('condition_timeout', 'The step ran out of time before its input could be sent');
+      };
+      // The focus alone can do that, so look again before the input goes out.
+      // An editor also takes a while to settle, and then the time may be up.
+      const confirm = () => {
+        lost = current() !== element;
+        if (!lost && late()) unsent();
+        return !lost;
+      };
+      const done = await (step.op === 'click' ? connectorClick(element, { late }) : connectorInput(element, { action: step.op, text, key, confirm, late }));
+      if (done.code && !done.dispatched) {
+        state.dispatched = false;
+        fail(done.code, done.error, 'locating', done.reason);
       }
-      // Give controlled components a microtask to accept/reject the event. This
-      // confirms only the observable DOM value, never application persistence.
-      await Promise.resolve();
-      if (data.value !== undefined) {
-        const current = resolve(step.target);
-        if (valueOf(current) !== data.value) fail('execution_failed', 'Controlled input reverted the requested DOM value', 'executing');
-        data.target = { ...description(current), windowId: observation.context.windowId };
+      if (done.code === 'execution_timeout') {
+        // For a click it was too late to press: only the pointer has moved.
+        if (step.op === 'click') unsent();
+        fail(done.code, done.error, 'executing');
       }
-      observation.sample();
-      result = { ok: true, dispatched: true, data, effectScope, interactionMode: 'synthetic', coverage };
+      let failure = !done.code ? null : done.code === 'target_changed' || !element.isConnected ? 'target_changed' : 'execution_failed';
+      let field = element;
+      if (typing && !lost && failure !== 'execution_failed') {
+        field = current();
+        const kept = field === element ? !failure : step.op === 'fill' && valueOf(field) === text;
+        failure = kept ? null : 'target_changed';
+      }
+      if (failure) fail(failure, done.error || 'Target changed while it was given input', 'executing');
+      const { warning, note, defaultPrevented, defaultAction } = done;
+      const data = { target, interactionMode: 'synthetic', defaultPrevented, defaultAction, warning, note };
+      // This confirms only the observable DOM value, never application persistence.
+      if (typing) Object.assign(data, { target: about(field), value: done.value ?? valueOf(field) });
+      result = { ok: true, dispatched: true, data, effectScope: typing ? 'dom_value' : 'ui_event_dispatch', interactionMode: 'synthetic', coverage };
     } catch (error) {
-      result = errorResult(error, true);
+      result = errorResult(error, state.dispatched);
     }
-    if (step.id) observation.dispatched.set(step.id, { signature, result });
+    // A step that was refused after all may be tried again.
+    if (step.id && state.dispatched) observation.dispatched.set(step.id, { signature, result });
+    else observation.dispatched.delete(step.id);
     return result;
   }
-  function condition(args) {
+  function condition(args, until) {
     const observation = active(args);
-    if (args.condition !== undefined && JSON.stringify(args.condition) !== JSON.stringify(observation.condition)) {
-      observation.condition = args.condition;
-      observation.trueSince = null;
-    }
+    if (args.condition !== undefined) observation.condition = args.condition;
     if (args.results !== undefined) observation.results = args.results;
-    observation.sample();
-    if (observation.sampleError) throw observation.sampleError;
-    if (!observation.last) fail('invalid_spec', 'No condition was prepared', 'verifying');
-    const stabilityMs = observation.condition.stabilityMs ?? 0;
-    if (!Number.isFinite(stabilityMs) || stabilityMs < 0 || stabilityMs > 300000) fail('invalid_spec', 'Invalid stabilityMs', 'verifying');
-    const stable = observation.trueSince !== null && performance.now() - observation.trueSince >= stabilityMs;
-    return { ok: true, satisfied: observation.last.satisfied && stable, lastObserved: observation.last.lastObserved, correlation: 'state_only', coverage,
-      observation: { sampleCount: observation.sampleCount, mutationCount: observation.mutationCount, stableForMs: observation.trueSince === null ? 0 : performance.now() - observation.trueSince } };
+    if (!observation.condition) fail('invalid_spec', 'No condition was prepared', 'verifying');
+    const { satisfied, issue, lastObserved } = sample(observation, until);
+    return { ok: true, satisfied, issue, lastObserved, correlation: 'state_only', coverage,
+      observation: { sampleCount: observation.sampleCount, mutationCount: observation.mutationCount } };
   }
-  function evidence(args) {
+  function evidence(args, until) {
     const observation = observations.get(args.observationId);
     const budget = Math.max(256, Math.min(16384, Number(args.maxBytes) || 4096));
     const elements = [];
@@ -310,8 +300,8 @@
     let scope = 'document_fallback';
     if (args.target) {
       try {
-        if (args.target.scope) { root = resolve(args.target.scope); scope = 'locator_scope'; }
-        else { root = resolve(args.target); scope = 'target'; }
+        if (args.target.scope) { root = resolve(args.target.scope, until); scope = 'locator_scope'; }
+        else { root = resolve(args.target, until); scope = 'target'; }
       } catch (_) { /* Preserve failure evidence even when strict resolution failed. */ }
     }
     const result = { ok: true, context: observation?.context || { pageEpoch }, coverage, scope, elements, truncated: false,
@@ -332,18 +322,19 @@
     return result;
   }
   function errorResult(error, dispatched) {
-    return { ok: false, dispatched, error: { code: error.code || 'execution_failed', stage: error.stage || (dispatched ? 'executing' : 'preparing'),
-      message: error.code ? error.message : 'Page operation failed', retryableBeforeDispatch: !dispatched && error.code === 'target_not_found' }, coverage };
+    return { ok: false, dispatched, error: { code: error.code || 'execution_failed', stage: error.stage || (dispatched ? 'executing' : 'preparing'), reason: error.reason,
+      message: error.code ? error.message : 'Page operation failed', retryableBeforeDispatch: !dispatched && temporary.has(error.code) }, coverage };
   }
   const dispatcher = async args => {
     const state = { dispatched: false };
     try {
       if (!args || typeof args !== 'object') fail('invalid_spec', 'A command object is required');
-      if (args.cmd === 'prepare') return observe(args);
-      if (args.cmd === 'execute') return await execute(args, state);
-      if (args.cmd === 'condition') return condition(args);
+      const until = performance.now() + (Number.isFinite(args.timeoutMs) ? args.timeoutMs : 1000);
+      if (args.cmd === 'prepare') return observe(args, until);
+      if (args.cmd === 'execute') return await execute(args, state, until);
+      if (args.cmd === 'condition') return condition(args, until);
       if (args.cmd === 'cleanup') return { ok: true, cleaned: cleanup(args.observationId) };
-      if (args.cmd === 'evidence') return evidence(args);
+      if (args.cmd === 'evidence') return evidence(args, until);
       fail('unsupported_feature', 'Unknown DOM workflow command');
     } catch (error) { return errorResult(error, state.dispatched); }
   };

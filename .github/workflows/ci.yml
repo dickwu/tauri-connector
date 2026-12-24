@@ -9,10 +9,26 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Debug info is most of each dependency cache. With it, one cache per system
+  # and feature set would exceed the 10 GB GitHub keeps for a repository.
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  # What the connector needs on Linux with every feature. The job that only runs
+  # the fixture installs these too: each brings the shared library it links, and
+  # the names of those change with the runner's Ubuntu release.
+  LINUX_LIBRARIES: >-
+    libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+    libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev
+    libegl1-mesa-dev libgbm-dev clang libclang-dev
 
 jobs:
   core-contracts:
-    runs-on: ubuntu-latest
+    name: Core crates ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
@@ -20,6 +36,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2.9.3
       - run: cargo fmt --all -- --check
+        if: runner.os == 'Linux'
       - run: cargo check --locked -p connector-cli -p connector-mcp-server -p connector-client
       - run: cargo test --locked -p connector-cli -p connector-mcp-server -p connector-client
       - run: cargo clippy --locked -p connector-cli -p connector-mcp-server -p connector-client --all-targets -- -D warnings
@@ -27,6 +44,7 @@ jobs:
   plugin-check:
     name: Plugin ${{ matrix.os }} / ${{ matrix.features || 'no features' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +56,9 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          # A cache key cannot contain a comma.
+          key: ${{ matrix.features == 'xcap,native-screenshot' && 'all-features' || matrix.features || 'no-features' }}
       - name: Install Linux desktop libraries
         if: runner.os == 'Linux'
         timeout-minutes: 8
@@ -47,35 +68,38 @@ jobs:
             sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
           fi
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libwayland-dev libegl1-mesa-dev libgbm-dev clang libclang-dev
+          sudo apt-get install -y $LINUX_LIBRARIES
       - run: cargo check --locked -p tauri-plugin-connector --no-default-features --features "${{ matrix.features }}"
       - run: cargo test --locked -p tauri-plugin-connector --no-default-features --features "${{ matrix.features }}"
       - run: cargo clippy --locked -p tauri-plugin-connector --all-targets --no-default-features --features "${{ matrix.features }}" -- -D warnings
 
   page-runtime:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Install Chromium and desktop libraries
+      - name: Install Chromium, WebKit and desktop libraries
         timeout-minutes: 8
         run: |
           # runner-images#14823: Playwright's dependency installation also uses apt.
           if [ -f /etc/apt/apt-mirrors.txt ]; then
             sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
           fi
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium webkit
       - run: npm run test:helpers
       - run: npm run test:browser
+      - run: npm run test:webkit
       - run: npm run fixture:prepare
 
   fixture-build:
     name: Fixture ${{ matrix.os }} / connector ${{ matrix.connector }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -84,13 +108,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: npm
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: examples/workflow-fixture -> ../../target
+          key: connector-${{ matrix.connector }}
       - name: Install Linux desktop libraries
         if: runner.os == 'Linux'
         timeout-minutes: 8
@@ -100,7 +125,7 @@ jobs:
             sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
           fi
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+          sudo apt-get install -y $LINUX_LIBRARIES
       - run: npm ci
       - run: npm run fixture:prepare
       - name: Build connector enabled fixture
@@ -121,13 +146,14 @@ jobs:
     name: Native WebView ${{ matrix.os }}
     needs: fixture-build
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -140,7 +166,7 @@ jobs:
             sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt
           fi
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 xvfb dbus-x11 xdotool
+          sudo apt-get install -y $LINUX_LIBRARIES xvfb dbus-x11 xdotool
       - run: npm ci
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2.9.3
@@ -170,6 +196,16 @@ jobs:
       - name: Restore executable bit
         if: runner.os != 'Windows'
         run: chmod +x target/debug/connector-workflow-fixture
+      - name: Native tools, restart and discovery (desktop session)
+        if: runner.os != 'Linux'
+        run: node examples/workflow-fixture/scripts/tools-native-smoke.mjs
+        env:
+          CONNECTOR_FIXTURE_OUTPUT: evidence/tools
+      - name: Native tools, restart and discovery (Xvfb WebKitGTK)
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- xvfb-run -a node examples/workflow-fixture/scripts/tools-native-smoke.mjs
+        env:
+          CONNECTOR_FIXTURE_OUTPUT: evidence/tools
       - name: Native upgrade smoke (desktop session)
         if: runner.os != 'Linux'
         run: node examples/workflow-fixture/scripts/upgrade-native-test.mjs
@@ -220,23 +256,28 @@ jobs:
 
   docs-and-skills:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: npm
-      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: 1.5.0
       - run: npm ci
       - run: npm run test:contracts
       - run: npm run acceptance:check
-      - run: cargo test --locked -p connector-mcp-server -p connector-cli
+      - run: bun install --frozen-lockfile --cwd cli
+      - run: bun install --frozen-lockfile --cwd server
+      - run: npm run check:typescript
 
   build:
     name: Build ${{ matrix.target }}
     needs: core-contracts
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -303,9 +344,10 @@ jobs:
     if: always()
     needs: [core-contracts, plugin-check, page-runtime, fixture-build, native-smoke, docs-and-skills, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
       - run: node scripts/ci-aggregate.mjs

@@ -1,0 +1,2407 @@
+[
+  {
+    "id": "UP-T081",
+    "phase": "U6",
+    "scenario": "模块/global invoke",
+    "assertion": "支持路径都只产生一对调用事件，原业务只调用一次。",
+    "requiredLayer": "原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Direct/module-forwarding/immutable transport tests preserve one call/pair; native GUI workflow emits exactly one start/end pair for its one Rust save and actual permission self-test succeeds. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Direct/module-forwarding/immutable transport tests preserve one call/pair; native GUI workflow emits exactly one start/end pair for its one Rust save and actual permission self-test succeeds.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Direct/module-forwarding/immutable transport tests preserve one call/pair; native GUI workflow emits exactly one start/end pair for its one Rust save and actual permission self-test succeeds. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Direct/module-forwarding/immutable transport tests preserve one call/pair; native GUI workflow emits exactly one start/end pair for its one Rust save and actual permission self-test succeeds. Remaining verification: Separate native imported-module versus global-entry coverage is not fully enumerated.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "macOS: Native actual invoke and GUI one-pair/one-save verified; module/global variants not all enumerated. Required Windows/Linux GUI verification has not run.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/capture.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/macos-upgrade-native.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Real GUI workflow produces one matched started/succeeded invocation pair and one independent Rust save. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "Separate native imported-module and global invoke routes are not both enumerated; JS tests exercise both forwarding paths."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Native actual invoke and GUI one-pair/one-save verified; module/global variants not all enumerated.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Seventh-run native Save input causes one business save and one matched started/succeeded capture pair.",
+        "remainingAssertions": [],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Real GUI workflow produces one matched started/succeeded invocation pair and one independent Rust save. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "Separate native imported-module and global invoke routes are not both enumerated; JS tests exercise both forwarding paths."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Direct/module-forwarding/immutable transport tests preserve one call/pair; native GUI workflow emits exactly one start/end pair for its one Rust save and actual permission self-test succeeds."
+    ],
+    "unverifiedAssertions": [
+      "Separate native imported-module versus global-entry coverage is not fully enumerated."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log",
+      "docs/upgrade-evidence/macos-upgrade-native.json"
+    ],
+    "assertionSources": [
+      "plugin/tests/capture.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T082",
+    "phase": "U6",
+    "scenario": "this/options/headers",
+    "assertion": "与安装前调用参数逐项一致，包括额外 options。",
+    "requiredLayer": "JS/原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Exact this/all args/options/header forwarding and protected invoke-key exclusion pass JS tests. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Exact this/all args/options/header forwarding and protected invoke-key exclusion pass JS tests.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Exact this/all args/options/header forwarding and protected invoke-key exclusion pass JS tests. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Exact this/all args/options/header forwarding and protected invoke-key exclusion pass JS tests. Remaining verification: Native options/header calls remain unrun.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "Required native scenario has not been executed or established. Native options/header calls remain unrun.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/capture.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Exact this/all args/options/header forwarding and protected invoke-key exclusion pass JS tests."
+    ],
+    "unverifiedAssertions": [
+      "Native options/header calls remain unrun."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/capture.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T083",
+    "phase": "U6",
+    "scenario": "同步 throw",
+    "assertion": "保持原异常对象和同步行为，采集不掩盖。",
+    "requiredLayer": "JS",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Writable invoke and immutable transport preserve same synchronous thrown exception. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Writable invoke and immutable transport preserve same synchronous thrown exception.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Writable invoke and immutable transport preserve same synchronous thrown exception. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Writable invoke and immutable transport preserve same synchronous thrown exception. Remaining verification: Native immutable invoke is Promise-returning; no false synchronous observation guarantee.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified JS assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/capture.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Writable invoke and immutable transport preserve same synchronous thrown exception."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/capture.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T084",
+    "phase": "U6",
+    "scenario": "resolve/reject 内容",
+    "assertion": "原返回对象和 rejection reason 不被摘要替换。",
+    "requiredLayer": "JS/原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Native successful result content and rejection reason remain original; failed-after-write is one save and redacted capture retains its failed phase. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Native successful result content and rejection reason remain original; failed-after-write is one save and redacted capture retains its failed phase.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Native successful result content and rejection reason remain original; failed-after-write is one save and redacted capture retains its failed phase. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Native successful result content and rejection reason remain original; failed-after-write is one save and redacted capture retains its failed phase. Remaining verification: Additional nontrivial object-identity variants are JS unit evidence.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "macOS: Actual success and rejection contents plus independent one-write count preserved. Required Windows/Linux GUI verification has not run.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/capture.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/macos-upgrade-native.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Native success retains result id; rejection retains exact reason; binary keeps ArrayBuffer bytes1,2,3,4; failed-after-write causes one save. Object-reference equality is tested at JS layer. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Actual success and rejection contents plus independent one-write count preserved.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Seventh-run native save/capture completes successfully.",
+        "remainingAssertions": [
+          "No Windows exact rejection-reason/object-identity or binary/pending result matrix."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      },
+      "linux": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Native success retains result id; rejection retains exact reason; binary keeps ArrayBuffer bytes1,2,3,4; failed-after-write causes one save. Object-reference equality is tested at JS layer. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Native successful result content and rejection reason remain original; failed-after-write is one save and redacted capture retains its failed phase."
+    ],
+    "unverifiedAssertions": [
+      "Additional nontrivial object-identity variants are JS unit evidence."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log",
+      "docs/upgrade-evidence/macos-upgrade-native.json"
+    ],
+    "assertionSources": [
+      "plugin/tests/capture.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T085",
+    "phase": "U6",
+    "scenario": "unhandled rejection",
+    "assertion": "忽略失败 promise 时仍有预期未处理行为，不被遥测吞掉。",
+    "requiredLayer": "JS/原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Isolated Node child processes preserve ignored unhandled rejection on both paths. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Isolated Node child processes preserve ignored unhandled rejection on both paths.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Isolated Node child processes preserve ignored unhandled rejection on both paths. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Isolated Node child processes preserve ignored unhandled rejection on both paths. Remaining verification: Native WebView unhandledrejection behavior not exercised.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "Required native scenario has not been executed or established. Native WebView unhandledrejection behavior not exercised.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/capture.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Isolated Node child processes preserve ignored unhandled rejection on both paths."
+    ],
+    "unverifiedAssertions": [
+      "Native WebView unhandledrejection behavior not exercised."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/capture.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T086",
+    "phase": "U6",
+    "scenario": "序列化失败",
+    "assertion": "环引用/getter/异常 toJSON/BigInt 不使业务调用变失败。",
+    "requiredLayer": "JS",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Cycle/BigInt/throwing getter/toJSON serialization cannot fail the business call. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Cycle/BigInt/throwing getter/toJSON serialization cannot fail the business call.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Cycle/BigInt/throwing getter/toJSON serialization cannot fail the business call. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Cycle/BigInt/throwing getter/toJSON serialization cannot fail the business call. Remaining verification: No native value matrix; Node interface emulation is explicitly non-native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified JS assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/capture.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Cycle/BigInt/throwing getter/toJSON serialization cannot fail the business call."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/capture.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T087",
+    "phase": "U6",
+    "scenario": "二进制/stream",
+    "assertion": "只输出类型/大小摘要，不消耗业务数据流。",
+    "requiredLayer": "JS/原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Native raw ArrayBuffer retains exact four bytes; captured evidence records succeeded binary call. JS tests leave binary getters/streams untouched. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Native raw ArrayBuffer retains exact four bytes; captured evidence records succeeded binary call. JS tests leave binary getters/streams untouched.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Native raw ArrayBuffer retains exact four bytes; captured evidence records succeeded binary call. JS tests leave binary getters/streams untouched. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Native raw ArrayBuffer retains exact four bytes; captured evidence records succeeded binary call. JS tests leave binary getters/streams untouched. Remaining verification: Actual native Response/ReadableStream result paths are not exercised.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "macOS: Native exact4-byte ArrayBuffer verified; native stream variants remain. Required Windows/Linux GUI verification has not run.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/capture.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/macos-upgrade-native.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Native binary returns exact ArrayBuffer bytes and captured succeeded event. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "Actual native stream/Response consumption paths are unrun; stream untouched assertions are JS tests."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Native exact4-byte ArrayBuffer verified; native stream variants remain.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Native binary returns exact ArrayBuffer bytes and captured succeeded event. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "Actual native stream/Response consumption paths are unrun; stream untouched assertions are JS tests."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Native raw ArrayBuffer retains exact four bytes; captured evidence records succeeded binary call. JS tests leave binary getters/streams untouched."
+    ],
+    "unverifiedAssertions": [
+      "Actual native Response/ReadableStream result paths are not exercised."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log",
+      "docs/upgrade-evidence/macos-upgrade-native.json"
+    ],
+    "assertionSources": [
+      "plugin/tests/capture.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T088",
+    "phase": "U6",
+    "scenario": "脱敏先于传出",
+    "assertion": "嵌套 token/password/header 和错误信息不会先落 raw 再删除。",
+    "requiredLayer": "安全",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Page and host redaction pass; native rejected credential sentinel is absent from query, native image password masks and anonymous protected read gates pass. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Page and host redaction pass; native rejected credential sentinel is absent from query, native image password masks and anonymous protected read gates pass.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Page and host redaction pass; native rejected credential sentinel is absent from query, native image password masks and anonymous protected read gates pass. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Page and host redaction pass; native rejected credential sentinel is absent from query, native image password masks and anonymous protected read gates pass. Remaining verification: No claim of discovering undeclared arbitrary business secrets.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "The specified acceptance layer is not native. Additional macOS observation is recorded separately and supports local integration only: Native error secret sentinel absent from protected query.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/capture.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/macos-upgrade-native.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Original native rejected credential sentinel is preserved for business code and absent from capture query; auth token absent from inspection query. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "Nested metadata/header/path sentinels and output-size proofs are JS/service evidence, not exhaustive native cases."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Native error secret sentinel absent from protected query.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Original native rejected credential sentinel is preserved for business code and absent from capture query; auth token absent from inspection query. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "Nested metadata/header/path sentinels and output-size proofs are JS/service evidence, not exhaustive native cases."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Page and host redaction pass; native rejected credential sentinel is absent from query, native image password masks and anonymous protected read gates pass."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log",
+      "docs/upgrade-evidence/macos-upgrade-native.json"
+    ],
+    "assertionSources": [
+      "plugin/tests/capture.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T089",
+    "phase": "U6",
+    "scenario": "预览大小与深度",
+    "assertion": "巨大对象、数组和长 UTF-8 文本严格受预算约束。",
+    "requiredLayer": "单元/JS",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Preview depth/array/UTF-8 caps and complete query byte budget tests pass. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Preview depth/array/UTF-8 caps and complete query byte budget tests pass.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Preview depth/array/UTF-8 caps and complete query byte budget tests pass. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Preview depth/array/UTF-8 caps and complete query byte budget tests pass. Remaining verification: Native huge-object fixture under load unrun.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 单元/JS assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/capture.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Preview depth/array/UTF-8 caps and complete query byte budget tests pass."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/capture.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T090",
+    "phase": "U6",
+    "scenario": "遥测拥塞不阻塞业务",
+    "assertion": "满队列情况下业务成功，返回 drop 计数。",
+    "requiredLayer": "压力/原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: 1200 synchronous invokes remain successful while queue drops beyond 1000 increase. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "1200 synchronous invokes remain successful while queue drops beyond 1000 increase.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/benchmarks/capture-benchmark.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: 1200 synchronous invokes remain successful while queue drops beyond 1000 increase. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "1200 synchronous invokes remain successful while queue drops beyond 1000 increase. Remaining verification: Native stress/backpressure and business latency/count run missing. Normal-load native off/on benchmarking passed; required saturated native-queue stress remains unrun.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "Required native scenario has not been executed or established. Native stress/backpressure and business latency/count run missing.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/capture.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "30ordinary GUI flows with capture enabled each perform exactly one input and one native save; sampled queues/drops/pending remain0. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "No native saturated-queue/drop stress; the benchmark is ordinary-load evidence."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "30ordinary GUI flows with capture enabled each perform exactly one input and one native save; sampled queues/drops/pending remain0. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "No native saturated-queue/drop stress; the benchmark is ordinary-load evidence."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "1200 synchronous invokes remain successful while queue drops beyond 1000 increase.",
+      "The native metadata capture-on benchmark additionally completes30normal GUI workflows with30Rust saves, zero reported drops and zero sampled queued/pending events. It is not a saturation stress test."
+    ],
+    "unverifiedAssertions": [
+      "Native stress/backpressure and business latency/count run missing."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/capture.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T091",
+    "phase": "U6",
+    "scenario": "多会话",
+    "assertion": "start/stop 一个 session 不清空或关闭其他 session。",
+    "requiredLayer": "服务",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Shared session store/stop isolation, two-generation queued and in-flight stale acknowledgements, and page lease watchdog tests pass. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Shared session store/stop isolation, two-generation queued and in-flight stale acknowledgements, and page lease watchdog tests pass.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Shared session store/stop isolation, two-generation queued and in-flight stale acknowledgements, and page lease watchdog tests pass. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Shared session store/stop isolation, two-generation queued and in-flight stale acknowledgements, and page lease watchdog tests pass. Remaining verification: Native concurrent peer sessions with staggered stop/expiry remain unrun; sequential native capture sessions alone are not that proof.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "The specified acceptance layer is not native. Additional macOS observation is recorded separately and supports local integration only: Sequential native sessions work; peer-session concurrency/expiry remains service evidence.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/src/capture/store_tests.rs",
+        "plugin/src/capture/service_tests.rs",
+        "plugin/tests/capture.test.cjs",
+        "plugin/src/workflow/service_tests.rs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/macos-upgrade-native.json",
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "Sequential native sessions work; peer-session concurrency/expiry remains service evidence. Earlier passed cases remain historical: fifth-run macOS stops at its first active selection; subsequent assertions did not run.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Sequential native sessions work; peer-session concurrency/expiry remains service evidence.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note.",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Shared session store/stop isolation, two-generation queued and in-flight stale acknowledgements, and page lease watchdog tests pass."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log",
+      "docs/upgrade-evidence/macos-upgrade-native.json"
+    ],
+    "assertionSources": [
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/tests/capture.test.cjs",
+      "plugin/src/workflow/service_tests.rs"
+    ]
+  },
+  {
+    "id": "UP-T092",
+    "phase": "U6",
+    "scenario": "乱序与重复",
+    "assertion": "end 先到、重复包不会产生两次完成或错误 pending。",
+    "requiredLayer": "服务",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: End-before-start, duplicate replay after eviction and fetch/postMessage duplicate pairs do not double-complete. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "End-before-start, duplicate replay after eviction and fetch/postMessage duplicate pairs do not double-complete.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: End-before-start, duplicate replay after eviction and fetch/postMessage duplicate pairs do not double-complete. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "End-before-start, duplicate replay after eviction and fetch/postMessage duplicate pairs do not double-complete. Remaining verification: Native transport reorder/fault injection unrun.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 服务 assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/src/capture/store_tests.rs",
+        "plugin/src/capture/service_tests.rs",
+        "plugin/tests/capture.test.cjs",
+        "plugin/src/workflow/service_tests.rs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "End-before-start, duplicate replay after eviction and fetch/postMessage duplicate pairs do not double-complete."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log"
+    ],
+    "assertionSources": [
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/tests/capture.test.cjs",
+      "plugin/src/workflow/service_tests.rs"
+    ]
+  },
+  {
+    "id": "UP-T093",
+    "phase": "U6",
+    "scenario": "从不完成的 invoke",
+    "assertion": "能查询 pending，采集停止后标观察中断而非取消业务。",
+    "requiredLayer": "原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Actual never-returning native invoke remains pending; stopping capture changes observation to interrupted while independent pendingInvocations and unresolved business Promise remain active. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Actual never-returning native invoke remains pending; stopping capture changes observation to interrupted while independent pendingInvocations and unresolved business Promise remain active.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Actual never-returning native invoke remains pending; stopping capture changes observation to interrupted while independent pendingInvocations and unresolved business Promise remain active. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Actual never-returning native invoke remains pending; stopping capture changes observation to interrupted while independent pendingInvocations and unresolved business Promise remain active. Remaining verification: This proves observation stop is not business cancellation.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "macOS: Never-completing native work remains active after observation stop and is marked interrupted. Required Windows/Linux GUI verification has not run.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/src/capture/store_tests.rs",
+        "plugin/src/capture/service_tests.rs",
+        "plugin/tests/capture.test.cjs",
+        "plugin/src/workflow/service_tests.rs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/macos-upgrade-native.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Never-resolving native invoke appears pending; capture stop changes observation to observation_interrupted while native pendingInvocations and unresolved business Promise remain unchanged. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Never-completing native work remains active after observation stop and is marked interrupted.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Never-resolving native invoke appears pending; capture stop changes observation to observation_interrupted while native pendingInvocations and unresolved business Promise remain unchanged. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Actual never-returning native invoke remains pending; stopping capture changes observation to interrupted while independent pendingInvocations and unresolved business Promise remain active."
+    ],
+    "unverifiedAssertions": [
+      "This proves observation stop is not business cancellation."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log",
+      "docs/upgrade-evidence/macos-upgrade-native.json"
+    ],
+    "assertionSources": [
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/tests/capture.test.cjs",
+      "plugin/src/workflow/service_tests.rs"
+    ]
+  },
+  {
+    "id": "UP-T094",
+    "phase": "U6",
+    "scenario": "cursor 过期",
+    "assertion": "返回 gap/cursor_expired 与可用范围，不假装连续。",
+    "requiredLayer": "服务",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Foreign/expired cursors report namespace error or gap/available range. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Foreign/expired cursors report namespace error or gap/available range.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/macos-entry-points.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Foreign/expired cursors report namespace error or gap/available range. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Foreign/expired cursors report namespace error or gap/available range. Remaining verification: Long-running native rotation scenario unrun. Final targeted service/CLI/schema tests now preserve the opaque ipc_query cursor; earlier integer-cursor adapter behavior is superseded. Actual0.16.0 entry-point verification now round-trips opaque IPC cursor strings unchanged through WS, CLI, embedded MCP and stdio MCP. Unicode byte-boundary assertions remain covered by dedicated unit tests.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 服务 assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/src/capture/store_tests.rs",
+        "plugin/src/capture/service_tests.rs",
+        "plugin/tests/capture.test.cjs",
+        "plugin/src/workflow/service_tests.rs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Foreign/expired cursors report namespace error or gap/available range.",
+      "Final targeted service/CLI/schema tests now preserve the opaque ipc_query cursor; earlier integer-cursor adapter behavior is superseded.",
+      "Actual0.16.0 entry-point verification now round-trips opaque IPC cursor strings unchanged through WS, CLI, embedded MCP and stdio MCP. Unicode byte-boundary assertions remain covered by dedicated unit tests."
+    ],
+    "unverifiedAssertions": [
+      "Actual expired cursor status/drop/namespace and public cursor roundtrip are covered; no explicit native long-run rotation. The unit test does not directly assert each available-range field."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log"
+    ],
+    "assertionSources": [
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/tests/capture.test.cjs",
+      "plugin/src/workflow/service_tests.rs"
+    ]
+  },
+  {
+    "id": "UP-T095",
+    "phase": "U6",
+    "scenario": "legacy 数据隔离",
+    "assertion": "旧匿名 captured/clear 不能泄露或清除新保护会话结果。",
+    "requiredLayer": "适配/安全",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Native legacy callbacks remain functional; host/adapter tests protect v2 buffers from legacy clear/read and native capture query is authorized. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Native legacy callbacks remain functional; host/adapter tests protect v2 buffers from legacy clear/read and native capture query is authorized.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Native legacy callbacks remain functional; host/adapter tests protect v2 buffers from legacy clear/read and native capture query is authorized. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Native legacy callbacks remain functional; host/adapter tests protect v2 buffers from legacy clear/read and native capture query is authorized. Remaining verification: Native legacy read/clear versus every protected capture generation is not exhaustively tested.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "The specified acceptance layer is not native. Additional macOS observation is recorded separately and supports local integration only: Native protected capture and legacy callbacks work; complete native clear/read isolation matrix remains.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/src/capture/store_tests.rs",
+        "plugin/src/capture/service_tests.rs",
+        "plugin/tests/capture.test.cjs",
+        "plugin/src/workflow/service_tests.rs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/macos-upgrade-native.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Legacy logs/pointed callbacks remain usable while protected capture is queried under authority. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "Native legacy read/clear is not actually attempted against every active protected capture generation; service tests provide isolation assertions."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Native protected capture and legacy callbacks work; complete native clear/read isolation matrix remains.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Legacy logs/pointed callbacks remain usable while protected capture is queried under authority. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "Native legacy read/clear is not actually attempted against every active protected capture generation; service tests provide isolation assertions."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "cargo test -p connector-cli -p connector-mcp-server -p connector-client --locked --quiet",
+      "cargo test -p tauri-plugin-connector picker_inspection_alias --locked --quiet",
+      "cargo test -p tauri-plugin-connector --lib --locked --quiet",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Native legacy callbacks remain functional; host/adapter tests protect v2 buffers from legacy clear/read and native capture query is authorized."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "crates/client/src/inspection.rs",
+      "crates/client/src/discovery.rs",
+      "crates/client/src/identity.rs",
+      "crates/cli/src/inspection.rs",
+      "crates/cli/src/identity_binding.rs",
+      "plugin/src/mcp_tools.rs",
+      "plugin/src/server.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/adapters.md",
+      "docs/upgrade-evidence/adapters-core.log",
+      "docs/upgrade-evidence/adapters-host.log",
+      "docs/upgrade-evidence/adapters-plugin.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log",
+      "docs/upgrade-evidence/macos-upgrade-native.json"
+    ],
+    "assertionSources": [
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/tests/capture.test.cjs",
+      "plugin/src/workflow/service_tests.rs"
+    ]
+  },
+  {
+    "id": "UP-T096",
+    "phase": "U6",
+    "scenario": "hook 所有权",
+    "assertion": "其他库后装 wrapper 后停止 capture 不覆盖它。",
+    "requiredLayer": "JS",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Both writable and immutable-current-path readiness regressions reject bypassing peers and preserve peers delegating the connector hook; cleanup preserves later wrappers. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Both writable and immutable-current-path readiness regressions reject bypassing peers and preserve peers delegating the connector hook; cleanup preserves later wrappers.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Both writable and immutable-current-path readiness regressions reject bypassing peers and preserve peers delegating the connector hook; cleanup preserves later wrappers. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Both writable and immutable-current-path readiness regressions reject bypassing peers and preserve peers delegating the connector hook; cleanup preserves later wrappers. Remaining verification: Native third-party wrapper coexistence is covered by JS interface tests, not a dedicated native app scenario.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified JS assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/capture.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Both writable and immutable-current-path readiness regressions reject bypassing peers and preserve peers delegating the connector hook; cleanup preserves later wrappers."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/capture.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T097",
+    "phase": "U6",
+    "scenario": "刷新与监控 ack",
+    "assertion": "新 pageEpoch 的采集状态重新确认，启动前缺口明确。",
+    "requiredLayer": "原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Ready self-test must observe its actual start/completion privately; native newly loaded page capture acknowledges context. Follow/expiry/old-page gaps are service-tested. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Ready self-test must observe its actual start/completion privately; native newly loaded page capture acknowledges context. Follow/expiry/old-page gaps are service-tested.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Ready self-test must observe its actual start/completion privately; native newly loaded page capture acknowledges context. Follow/expiry/old-page gaps are service-tested. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Ready self-test must observe its actual start/completion privately; native newly loaded page capture acknowledges context. Follow/expiry/old-page gaps are service-tested. Remaining verification: Native followPages session across reload and its gap accounting remain unrun.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "macOS: Fresh-page native capture readiness passes; follow-session reload gap scenario remains. Required Windows/Linux GUI verification has not run.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/src/capture/store_tests.rs",
+        "plugin/src/capture/service_tests.rs",
+        "plugin/tests/capture.test.cjs",
+        "plugin/src/workflow/service_tests.rs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/macos-upgrade-native.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Capture readiness acknowledges a fresh document context after reload. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "No native opt-in followPages session spanning reload with gap accounting."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Fresh-page native capture readiness passes; follow-session reload gap scenario remains.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Capture readiness acknowledges a fresh document context after reload. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "No native opt-in followPages session spanning reload with gap accounting."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked bridge::transport_tests::",
+      "node --test plugin/tests/runtime.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked identity::",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Ready self-test must observe its actual start/completion privately; native newly loaded page capture acknowledges context. Follow/expiry/old-page gaps are service-tested."
+    ],
+    "unverifiedAssertions": [
+      "Native followPages session across reload and its gap accounting remain unrun."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/src/runtime/manager.rs",
+      "plugin/src/runtime/installer.js",
+      "plugin/src/runtime/bootstrap.js",
+      "plugin/src/bridge.rs",
+      "plugin/src/identity.rs",
+      "plugin/src/health.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/runtime.md",
+      "docs/upgrade-evidence/runtime-rust-tests.txt",
+      "docs/upgrade-evidence/runtime-js-tests.txt",
+      "docs/upgrade-evidence/runtime-identity-tests.txt",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log",
+      "docs/upgrade-evidence/macos-upgrade-native.json"
+    ],
+    "assertionSources": [
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/tests/capture.test.cjs",
+      "plugin/src/workflow/service_tests.rs"
+    ]
+  },
+  {
+    "id": "UP-T098",
+    "phase": "U6",
+    "scenario": "关联与持久化边界",
+    "assertion": "没有传播时不生成 action 因果 ID，不解除 workflow quarantine。",
+    "requiredLayer": "合约/服务",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/capture/mod.rs",
+        "plugin/src/capture/page.js",
+        "plugin/src/capture/store.rs"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Host removes fake causality/persistence claims; native unknown-outcome diagnosis leaves original effect and quarantine unchanged despite captured invoke completion. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Host removes fake causality/persistence claims; native unknown-outcome diagnosis leaves original effect and quarantine unchanged despite captured invoke completion.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/capture-final-regressions.log",
+        "docs/upgrade-evidence/capture-expiry-rust.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Host removes fake causality/persistence claims; native unknown-outcome diagnosis leaves original effect and quarantine unchanged despite captured invoke completion. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Host removes fake causality/persistence claims; native unknown-outcome diagnosis leaves original effect and quarantine unchanged despite captured invoke completion. Remaining verification: No business durability or causal linkage is inferred from temporal proximity.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "The specified acceptance layer is not native. Additional macOS observation is recorded separately and supports local integration only: Native captured completion does not release unknown-write quarantine.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/src/capture/store_tests.rs",
+        "plugin/src/capture/service_tests.rs",
+        "plugin/tests/capture.test.cjs",
+        "plugin/src/workflow/service_tests.rs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/macos-upgrade-native.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "A real write then lost reply leaves outcome_unknown and one save; repeated capture query is unchanged; health says executionReplayed=false; subsequent execute_js is blocked resource_busy. No quarantine release or outcome relabeling occurs. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Native captured completion does not release unknown-write quarantine.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "A real write then lost reply leaves outcome_unknown and one save; repeated capture query is unchanged; health says executionReplayed=false; subsequent execute_js is blocked resource_busy. No quarantine release or outcome relabeling occurs. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "cargo test --locked -p tauri-plugin-connector workflow::",
+      "cargo test -p tauri-plugin-connector --lib --locked --quiet",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Host removes fake causality/persistence claims; native unknown-outcome diagnosis leaves original effect and quarantine unchanged despite captured invoke completion."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/src/workflow/service.rs",
+      "plugin/src/workflow/service_tests.rs",
+      "plugin/src/workflow/resources.rs",
+      "plugin/src/workflow/journal.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/baseline.json",
+      "docs/upgrade-evidence/platform-test-boundary.json",
+      "docs/upgrade-evidence/adapters-plugin.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/capture-final-regressions.log",
+      "docs/upgrade-evidence/capture-expiry-rust.log",
+      "docs/upgrade-evidence/capture-expiry-js.log",
+      "docs/upgrade-evidence/macos-upgrade-native.json"
+    ],
+    "assertionSources": [
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/tests/capture.test.cjs",
+      "plugin/src/workflow/service_tests.rs"
+    ]
+  }
+]

@@ -1,4 +1,5 @@
-//! WebKitGTK visible snapshots; Cairo memory is copied on its owning loop.
+//! WebKitGTK visible snapshots; the finished Cairo surface leaves its loop as it
+//! is, without a copy of its pixels.
 use super::{
     Callback, MAX_RAW_BYTES, PixelOrder, RawFrame, callback_pending, check_dimensions,
     finish_callback,
@@ -11,15 +12,9 @@ pub(super) fn schedule(window: &tauri::WebviewWindow, callback: Callback) -> Res
             if !callback_pending(&callback) {
                 return;
             }
-            let view = platform.inner();
-            if view.is_loading() {
-                finish_callback(
-                    &callback,
-                    Err("capture_not_ready: WebKitGTK loading".into()),
-                );
-                return;
-            }
-            view.snapshot(
+            // A view that is still loading is not refused: it may be waiting for
+            // an image that never comes. The caller has asked the document.
+            platform.inner().snapshot(
                 SnapshotRegion::Visible,
                 SnapshotOptions::NONE,
                 None::<&gio::Cancellable>,
@@ -30,7 +25,7 @@ pub(super) fn schedule(window: &tauri::WebviewWindow, callback: Callback) -> Res
                     let frame = result
                         .map_err(|_| "capture_failed: WebKitGTK snapshot".to_string())
                         .and_then(|surface| {
-                            let mut surface = cairo::ImageSurface::try_from(surface).map_err(
+                            let surface = cairo::ImageSurface::try_from(surface).map_err(
                                 |_| "capture_format_unsupported: Cairo non-image surface",
                             )?;
                             let width = u32::try_from(surface.width())
@@ -50,13 +45,11 @@ pub(super) fn schedule(window: &tauri::WebviewWindow, callback: Callback) -> Res
                             if !matches!(format, cairo::Format::ARgb32 | cairo::Format::Rgb24) {
                                 return Err("capture_format_unsupported: Cairo format".into());
                             }
-                            surface.flush();
-                            let bytes = surface
-                                .data()
-                                .map_err(|_| "capture_failed: Cairo buffer borrowed")?
-                                .to_vec();
+                            let pixels = surface
+                                .take_data()
+                                .map_err(|_| "capture_failed: Cairo buffer borrowed")?;
                             Ok(RawFrame::Bitmap {
-                                bytes,
+                                bytes: pixels.into(),
                                 width,
                                 height,
                                 stride,

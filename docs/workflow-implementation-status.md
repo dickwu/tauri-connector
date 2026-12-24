@@ -1,8 +1,10 @@
-# Workflow implementation status
+# Workflow implementation status of 0.15.0
 
-Date: 2026-09-08. Implementation baseline: `90eb9525fc50af68578b2295d17aba3a01c50abe` (`0.14.0`). The user subsequently authorized pushing and publishing this work as `0.15.0`; all four package versions are synchronized. The pre-existing `Cargo.lock` changes were preserved. No production business data was used. Release details are in [v0.15.0](releases/v0.15.0.md).
+This is a record of the first version with workflows, 0.15.0, from 2026-09-08. Later versions changed some of what it describes: quarantines end by themselves, one run works at a time, a full or damaged journal no longer stops workflows, and old runs make room for new ones. [How workflows work](workflow-design.md) describes the current state.
 
-Scope: P0–P2 of `tauri-connector-codex-multistep-spec.md` v1.0. P3 remains deferred. The actual contracts are described in [workflow-design.md](workflow-design.md), the [P0 audit](workflow-p0-validation.md), the [native fixture](../examples/workflow-fixture/README.md), and the shipped CLI/MCP references.
+Implementation baseline: `90eb9525fc50af68578b2295d17aba3a01c50abe` (`0.14.0`). No production business data was used. Release details are in [v0.15.0](releases/v0.15.0.md).
+
+Scope: P0–P2 of a specification that is not part of this repository. P3 remains deferred. See also the [P0 audit](workflow-p0-validation.md) and the [native fixture](../examples/workflow-fixture/README.md).
 
 ## Delivered phases
 
@@ -29,7 +31,7 @@ Rust totals: **223 tests passed**, consisting of CLI 59, client 53 (32 unit + 6 
 
 ```sh
 node --test plugin/tests/input.test.cjs plugin/tests/locator.test.cjs plugin/tests/monitor.test.cjs plugin/tests/wait.test.cjs
-WORKFLOW_REACT_MODULES=/Volumes/GWD/inter/tool node plugin/tests/workflow/page.test.cjs
+WORKFLOW_REACT_MODULES=<directory with React installed> node plugin/tests/workflow/page.test.cjs
 ```
 
 JavaScript totals: **40 passed** (14 shipped-helper cases and 26 isolated Chromium cases). React was loaded from the existing local installation; no package installation or production dependency was added. The browser runner reports `reactCoverage: verified`.

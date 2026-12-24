@@ -4,6 +4,7 @@ use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tauri::Manager;
 
 static APP_INSTANCE: OnceLock<String> = OnceLock::new();
 static STARTED_AT: OnceLock<u64> = OnceLock::new();
@@ -136,7 +137,16 @@ pub fn app_identity(app: &tauri::AppHandle) -> Value {
         workspace,
     );
     with_project(&mut payload, crate::project::current(app));
+    if let Some(state) = app.try_state::<crate::state::PluginState>() {
+        with_log_dir(&mut payload, &state.log_dir);
+    }
     payload
+}
+
+/// Add `logDir`, where this instance keeps its logs, snapshots and workflow
+/// journal. Clients also take it as a sign that every instance leaves a record.
+fn with_log_dir(payload: &mut Value, log_dir: &std::path::Path) {
+    payload["logDir"] = json!(log_dir.to_string_lossy());
 }
 
 /// Add `projectName`, `projectRoot`, `cargoPackage` and `projectNameSource`.
@@ -210,6 +220,14 @@ mod tests {
         assert_eq!(value["projectNameSource"], "builder");
         assert!(value["projectRoot"].is_null());
         assert_eq!(value["appId"], "com.example.app");
+    }
+    #[test]
+    fn identity_names_the_log_directory_the_client_reads() {
+        let mut value = identity_payload("com.example.app", "Example", "1.2.3", None);
+        let log_dir = std::path::Path::new("/data/instances/42");
+        with_log_dir(&mut value, log_dir);
+        let read = connector_client::identity::AppIdentity::parse(value).unwrap();
+        assert_eq!(read.log_dir.as_deref(), Some(log_dir));
     }
     #[test]
     fn label_reuse_changes_host_identity() {

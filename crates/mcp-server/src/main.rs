@@ -10,20 +10,20 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 
-use connector_client::discovery::{self, ConnectionOptions};
-use connector_client::ConnectorClient;
+use connector_client::discovery::{env_value, ConnectionOptions};
+use connector_client::mcp_protocol::{self, BoxFuture, McpServer, Message, Request};
+use connector_client::tool_command::tool_result;
+use connector_client::{project, ConnectorClient, ConnectorError};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::{AbortHandle, JoinSet};
 
-use connector_mcp_server::protocol::{self, JsonRpcRequest, JsonRpcResponse};
+use connector_mcp_server::session::Session;
 use connector_mcp_server::tools;
 
-const PROTOCOL_LATEST: &str = "2025-11-25";
-const PROTOCOL_SUPPORTED: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
-/// Used for `driver_session` defaults when discovery finds nothing.
-const FALLBACK_TARGET: (&str, u16) = ("127.0.0.1", 9555);
+/// `core` lists only the everyday tools.
+const TOOLS_ENV: &str = "TAURI_CONNECTOR_MCP_TOOLS";
 
 #[tokio::main]
 async fn main() {
@@ -34,12 +34,10 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    let mut server = Server::new();
-    server.project = project;
+    let server = Arc::new(Server::new(project));
     if let Some(project) = server.requested_project() {
         eprintln!("[tauri-connector-mcp] Serving project '{project}' only");
     }
-    let server = Arc::new(server);
     let in_flight = InFlight::default();
     let mut tasks = JoinSet::new();
 
@@ -66,47 +64,38 @@ async fn main() {
         if trimmed.is_empty() {
             continue;
         }
-
-        let request: JsonRpcRequest = match serde_json::from_str(trimmed) {
-            Ok(r) => r,
+        let replies = Replies::Lines(out_tx.clone());
+        let message = match serde_json::from_str(trimmed) {
+            Ok(message) => message,
             Err(e) => {
-                let resp = JsonRpcResponse::error(Value::Null, -32700, format!("Parse error: {e}"));
-                send_response(&out_tx, &resp);
+                let message = format!("Parse error: {e}");
+                replies.send(mcp_protocol::error(
+                    Value::Null,
+                    mcp_protocol::PARSE_ERROR,
+                    message,
+                ));
                 continue;
             }
         };
-
-        // Notifications (no id) don't get a response
-        let Some(id) = request.id.clone() else {
-            handle_notification(&request, &in_flight);
+        let Value::Array(messages) = message else {
+            let message = mcp_protocol::read(&message);
+            receive(&server, message, replies, &in_flight, &mut tasks).await;
             continue;
         };
-
-        if request.method != "tools/call" {
-            // Cheap and order-sensitive (initialize sets the protocol), so
-            // answer these inline.
-            let response = server.handle_request(id, &request).await;
-            send_response(&out_tx, &response);
-            continue;
-        }
-
-        let key = request_key(&id);
-        let server = server.clone();
-        let out_tx = out_tx.clone();
-        let tracker = in_flight.clone();
-        let task_key = key.clone();
-        // Hold the task until it is registered, so `finish` always finds its
-        // entry unless the request was cancelled.
-        let (ready_tx, ready_rx) = oneshot::channel::<()>();
-        let abort = tasks.spawn(async move {
-            let _ = ready_rx.await;
-            let response = server.handle_request(id, &request).await;
-            if tracker.finish(&task_key) {
-                send_response(&out_tx, &response);
+        let messages = match mcp_protocol::read_batch(&messages, server.version()) {
+            Ok(messages) => messages,
+            Err(reply) => {
+                replies.send(reply);
+                continue;
             }
-        });
-        in_flight.start(key, abort);
-        let _ = ready_tx.send(());
+        };
+        let replies = Replies::Batch(Arc::new(Batch {
+            out: out_tx.clone(),
+            collected: StdMutex::default(),
+        }));
+        for message in messages {
+            receive(&server, message, replies.clone(), &in_flight, &mut tasks).await;
+        }
     }
 
     // stdin closed: let in-flight calls finish, then flush their output.
@@ -115,20 +104,56 @@ async fn main() {
     let _ = writer.await;
 }
 
-fn send_response(out: &mpsc::UnboundedSender<String>, response: &JsonRpcResponse) {
-    let _ = out.send(serde_json::to_string(response).unwrap_or_default());
+/// Handle one message, or send the reply to an invalid one. Tool calls go on
+/// in `tasks`.
+async fn receive(
+    server: &Arc<Server>,
+    message: Result<Message, Value>,
+    replies: Replies,
+    in_flight: &InFlight,
+    tasks: &mut JoinSet<()>,
+) {
+    let request = match message {
+        Ok(Message::Request(request)) => request,
+        Ok(Message::Notification { method, params }) => {
+            return handle_notification(&method, &params, in_flight);
+        }
+        Ok(Message::Response) => return,
+        Err(reply) => return replies.send(reply),
+    };
+
+    if request.method != "tools/call" {
+        // Cheap and order-sensitive (initialize sets the protocol), so
+        // answer these inline.
+        return replies.send(server.answer(&request).await);
+    }
+
+    let key = request_key(&request.id);
+    let server = server.clone();
+    let tracker = in_flight.clone();
+    let task_key = key.clone();
+    // Hold the task until it is registered, so `finish` always finds its
+    // entry unless the request was cancelled.
+    let (ready_tx, ready_rx) = oneshot::channel::<()>();
+    let abort = tasks.spawn(async move {
+        let _ = ready_rx.await;
+        let reply = server.answer(&request).await;
+        if tracker.finish(&task_key) {
+            replies.send(reply);
+        }
+    });
+    in_flight.start(key, abort);
+    let _ = ready_tx.send(());
 }
 
-fn handle_notification(request: &JsonRpcRequest, in_flight: &InFlight) {
-    match request.method.as_str() {
+fn handle_notification(method: &str, params: &Value, in_flight: &InFlight) {
+    match method {
         "notifications/initialized" => {
             eprintln!("[tauri-connector-mcp] Client initialized");
         }
         "notifications/cancelled" => {
-            let cancelled = request
-                .params
-                .as_ref()
-                .and_then(|params| params.get("requestId"))
+            let cancelled = params
+                .get("requestId")
                 .is_some_and(|id| in_flight.cancel(&request_key(id)));
             eprintln!("[tauri-connector-mcp] Request cancelled (in flight: {cancelled})");
         }
@@ -140,6 +165,41 @@ fn handle_notification(request: &JsonRpcRequest, in_flight: &InFlight) {
 
 fn request_key(id: &Value) -> String {
     id.to_string()
+}
+
+/// Where the reply to a request goes.
+#[derive(Clone)]
+enum Replies {
+    Lines(mpsc::UnboundedSender<String>),
+    Batch(Arc<Batch>),
+}
+
+impl Replies {
+    fn send(&self, reply: Value) {
+        match self {
+            Replies::Lines(out) => {
+                let _ = out.send(reply.to_string());
+            }
+            Replies::Batch(batch) => batch.collected.lock().unwrap().push(reply),
+        }
+    }
+}
+
+/// The replies to one JSON-RPC batch. They leave as one array when the last
+/// request is done or cancelled, and drops its share.
+struct Batch {
+    out: mpsc::UnboundedSender<String>,
+    collected: StdMutex<Vec<Value>>,
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        let replies = std::mem::take(self.collected.get_mut().unwrap());
+        // A batch of notifications is not answered at all.
+        if !replies.is_empty() {
+            let _ = self.out.send(Value::Array(replies).to_string());
+        }
+    }
 }
 
 /// Abort handles for running `tools/call` requests, keyed by JSON-RPC id.
@@ -196,204 +256,164 @@ fn project_arg(args: impl IntoIterator<Item = String>) -> Result<Option<String>,
 /// `_meta` key for the project this server serves.
 const PROJECT_META_KEY: &str = "dev.tauri-connector/project";
 
-/// Connection state shared by all requests.
+/// State shared by all requests.
 struct Server {
     /// `--project`; `TAURI_CONNECTOR_PROJECT` applies when unset.
     project: Option<String>,
-    /// The app discovery last selected: id, name, project and port.
-    served: StdMutex<Option<Value>>,
-    client: RwLock<ConnectorClient>,
-    /// Discovered (or last used) app endpoint; `None` until discovery succeeds.
-    target: Mutex<Option<(String, u16)>>,
-    negotiated_protocol: StdMutex<Option<String>>,
+    core_tools: bool,
+    /// For the client that sent `initialize`.
+    session: Session,
+    version: StdMutex<Option<&'static str>>,
+    /// For requests that stand alone, by the instance that they name.
+    instances: StdMutex<HashMap<Option<String>, Arc<Session>>>,
 }
 
 impl Server {
-    fn new() -> Self {
+    fn new(project: Option<String>) -> Self {
+        let core_tools = match env_value(TOOLS_ENV).as_deref() {
+            Some("core") => true,
+            None | Some("full") => false,
+            Some(other) => {
+                eprintln!("[tauri-connector-mcp] Ignoring {TOOLS_ENV}={other} (supported: core)");
+                false
+            }
+        };
         Self {
-            project: None,
-            served: StdMutex::new(None),
-            client: RwLock::new(ConnectorClient::new()),
-            target: Mutex::new(None),
-            negotiated_protocol: StdMutex::new(None),
+            session: Session::new(ConnectionOptions {
+                project: project.clone(),
+                ..ConnectionOptions::from_current_dir()
+            }),
+            project,
+            core_tools,
+            version: StdMutex::default(),
+            instances: StdMutex::default(),
         }
     }
 
     fn requested_project(&self) -> Option<String> {
         self.project
             .clone()
-            .or_else(|| std::env::var(connector_client::project::PROJECT_ENV).ok())
-            .filter(|project| !project.trim().is_empty())
+            .or_else(|| env_value(project::PROJECT_ENV))
     }
 
-    /// Which project this server serves, for `initialize` `_meta`.
-    fn project_meta(&self) -> Value {
+    /// The version `initialize` settled on.
+    fn version(&self) -> Option<&'static str> {
+        *self.version.lock().unwrap()
+    }
+
+    /// The connection for requests that stand alone and name this instance.
+    fn instance(&self, id: Option<String>) -> Arc<Session> {
+        let mut instances = self.instances.lock().unwrap();
+        let session = instances
+            .entry(id)
+            .or_insert_with_key(|id| Arc::new(self.session.for_instance(id.clone())));
+        session.clone()
+    }
+
+    async fn answer(&self, request: &Request) -> Value {
+        if mcp_protocol::stands_alone(&request.method, &request.params) {
+            return mcp_protocol::answer_stateless(&Stateless(self), request).await;
+        }
+        if request.method == "initialize" {
+            *self.version.lock().unwrap() = Some(mcp_protocol::negotiate(&request.params));
+        }
+        mcp_protocol::answer(self, self.version(), request).await
+    }
+
+    /// Which project this server serves, through this connection.
+    fn project_meta(&self, session: &Session) -> Value {
         let cwd = std::env::current_dir().unwrap_or_default();
-        json!({
+        json!({ PROJECT_META_KEY: {
             "requested": self.requested_project(),
-            "workingDirectoryProject": connector_client::project::cwd_project_root(&cwd)
+            "workingDirectoryProject": project::cwd_project_root(&cwd)
                 .map(|root| root.to_string_lossy().into_owned()),
-            "served": self.served.lock().unwrap().clone(),
+            "served": session.served(),
+        } })
+    }
+}
+
+/// Run a tool whose arguments are checked. `choose` tells how to reach another
+/// app.
+async fn run_tool(session: &Session, choose: &str, name: &str, arguments: &Value) -> Value {
+    if tools::is_local(name) {
+        let client = ConnectorClient::new();
+        return tools::call_tool(&client, &session.host(), name, arguments).await;
+    }
+    match session.link().await {
+        Ok(link) => tools::call_tool(&link.client, &link.app.host, name, arguments).await,
+        Err(error) => {
+            let message = format!(
+                "Auto-connect failed: {error}. Start the app if it is not running, or {choose}."
+            );
+            tools::failed(name, ConnectorError::parse(&message))
+        }
+    }
+}
+
+impl McpServer for Server {
+    fn tools(&self) -> Value {
+        tools::tool_definitions(self.core_tools)
+    }
+
+    fn instructions(&self) -> String {
+        tools::server_instructions(self.core_tools)
+    }
+
+    fn meta(&self) -> BoxFuture<'_, Option<Value>> {
+        Box::pin(async { Some(self.project_meta(&self.session)) })
+    }
+
+    fn call_tool<'a>(&'a self, name: &'a str, arguments: &'a Value) -> BoxFuture<'a, Value> {
+        Box::pin(async move {
+            if let Err(error) = tools::check(name, arguments) {
+                return tools::failed(name, error);
+            }
+            if name == "driver_session" {
+                return match self.session.control(arguments).await {
+                    Ok(text) => tool_result(name, arguments, Ok(text.into()), None),
+                    Err(error) => tools::failed(name, ConnectorError::parse(&error)),
+                };
+            }
+            let choose = "use driver_session to connect manually";
+            run_tool(&self.session, choose, name, arguments).await
         })
     }
+}
 
-    #[cfg(test)]
-    fn with_target(host: &str, port: u16) -> Self {
-        let server = Self::new();
-        *server.target.try_lock().unwrap() = Some((host.to_owned(), port));
-        server
+/// The server for requests that stand alone. What `driver_session` chose for
+/// others does not count for them.
+struct Stateless<'a>(&'a Server);
+
+impl McpServer for Stateless<'_> {
+    fn tools(&self) -> Value {
+        tools::stateless_definitions(self.0.core_tools)
     }
 
-    async fn handle_request(&self, id: Value, request: &JsonRpcRequest) -> JsonRpcResponse {
-        match request.method.as_str() {
-            "initialize" => {
-                let requested = request
-                    .params
-                    .as_ref()
-                    .and_then(|params| params.get("protocolVersion"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(PROTOCOL_LATEST);
-                if !PROTOCOL_SUPPORTED.contains(&requested) {
-                    return JsonRpcResponse::error(
-                        id,
-                        -32002,
-                        format!("Unsupported protocol version: {requested}"),
-                    );
+    fn instructions(&self) -> String {
+        let shared = tools::server_instructions(self.0.core_tools);
+        format!("{shared}\nA call goes to this project's app, or to the one that its appInstanceId names.")
+    }
+
+    fn meta(&self) -> BoxFuture<'_, Option<Value>> {
+        Box::pin(async { Some(self.0.project_meta(&self.0.instance(None))) })
+    }
+
+    fn call_tool<'a>(&'a self, name: &'a str, arguments: &'a Value) -> BoxFuture<'a, Value> {
+        Box::pin(async move {
+            if name == "driver_session" {
+                let message = "unsupported_feature: driver_session needs a session from initialize; pass appInstanceId to each tool instead";
+                return tools::failed(name, ConnectorError::parse(message));
+            }
+            let mut arguments = arguments.clone();
+            let app = tools::take_app(name, &mut arguments);
+            match app.and_then(|app| tools::check(name, &arguments).map(|()| app)) {
+                Ok(app) => {
+                    let choose = "name another one with appInstanceId";
+                    run_tool(&self.0.instance(app), choose, name, &arguments).await
                 }
-                *self.negotiated_protocol.lock().unwrap() = Some(requested.to_owned());
-                let result = json!({
-                    "protocolVersion": requested,
-                    "capabilities": {
-                        "tools": {
-                            "listChanged": false
-                        }
-                    },
-                    "serverInfo": {
-                        "name": "tauri-connector",
-                        "title": "Tauri Connector",
-                        "version": env!("CARGO_PKG_VERSION")
-                    },
-                    "instructions": tools::server_instructions(),
-                    "_meta": { PROJECT_META_KEY: self.project_meta() }
-                });
-                JsonRpcResponse::success(id, result)
+                Err(error) => tools::failed(name, error),
             }
-
-            "tools/list" => JsonRpcResponse::success(id, tools::tool_definitions()),
-
-            "tools/call" => {
-                let params = request.params.as_ref().cloned().unwrap_or(json!({}));
-                let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-                let result = self.call_tool(tool_name, &arguments).await;
-                let negotiated = self.negotiated_protocol.lock().unwrap().clone();
-                JsonRpcResponse::success(
-                    id,
-                    connector_client::inspection::shape_mcp_result(result, negotiated.as_deref()),
-                )
-            }
-
-            "ping" => JsonRpcResponse::success(id, json!({})),
-
-            _ => {
-                JsonRpcResponse::error(id, -32601, format!("Method not found: {}", request.method))
-            }
-        }
-    }
-
-    async fn call_tool(&self, name: &str, arguments: &Value) -> Value {
-        if name == "driver_session" {
-            let mut client = self.client.write().await;
-            let (host, port) = match self.cached_target().await {
-                Some(target) => target,
-                None => match self.discover(&client).await {
-                    Ok(target) => target,
-                    Err(_) => (FALLBACK_TARGET.0.to_owned(), FALLBACK_TARGET.1),
-                },
-            };
-            return tools::call_tool(&mut client, &host, port, name, arguments).await;
-        }
-
-        let (host, port) = match self.ensure_connected().await {
-            Ok(target) => target,
-            Err(e) => {
-                let mut content = protocol::text_content(&json!({
-                    "error": format!("Auto-connect failed: {e}. Start the app or use driver_session to connect manually.")
-                }));
-                content["isError"] = json!(true);
-                return content;
-            }
-        };
-        let client = self.client.read().await;
-        tools::call_shared_tool(&client, &host, port, name, arguments).await
-    }
-
-    async fn cached_target(&self) -> Option<(String, u16)> {
-        self.target.lock().await.clone()
-    }
-
-    /// Connect if needed, discovering (or re-discovering) the app on demand.
-    async fn ensure_connected(&self) -> Result<(String, u16), String> {
-        if self.client.read().await.is_connected() {
-            if let Some(target) = self.cached_target().await {
-                return Ok(target);
-            }
-        }
-
-        let mut client = self.client.write().await;
-        let cached = self.cached_target().await;
-        if client.is_connected() {
-            if let Some(target) = cached {
-                return Ok(target);
-            }
-        }
-        if let Some((host, port)) = cached {
-            if client.connect(&host, port).await.is_ok() {
-                return Ok((host, port));
-            }
-        }
-        // Nothing cached, or the app moved (e.g. restarted on another port).
-        let (host, port) = self.discover(&client).await?;
-        client.connect(&host, port).await?;
-        Ok((host, port))
-    }
-
-    async fn discover(&self, client: &ConnectorClient) -> Result<(String, u16), String> {
-        let options = ConnectionOptions {
-            project: self.project.clone(),
-            ..ConnectionOptions::from_current_dir()
-        };
-        let resolved = discovery::resolve_connection(options)
-            .await
-            .map_err(|e| format!("discovery failed: {e}"))?;
-        let facts = connector_client::project::ProjectFacts::of(
-            resolved.identity.as_ref(),
-            resolved.instance.as_ref(),
-        );
-        let served = json!({
-            "appId": facts.app_id,
-            "appName": facts.app_name,
-            "projectName": facts.label(),
-            "projectRoot": facts.root,
-            "host": resolved.host,
-            "port": resolved.port,
-        });
-        eprintln!(
-            "[tauri-connector-mcp] Serving project '{}' ({})",
-            facts.label(),
-            facts.app_id.unwrap_or("unknown app")
-        );
-        *self.served.lock().unwrap() = Some(served);
-        if let Some(identity) = &resolved.identity {
-            client.bind_instance(&identity.app_instance_id)?;
-        }
-        let target = (resolved.host, resolved.port);
-        *self.target.lock().await = Some(target.clone());
-        eprintln!(
-            "[tauri-connector-mcp] Discovered app at {}:{}",
-            target.0, target.1
-        );
-        Ok(target)
+        })
     }
 }
 
@@ -401,10 +421,6 @@ impl Server {
 mod tests {
     use super::*;
     use std::time::Duration;
-
-    fn request(value: Value) -> JsonRpcRequest {
-        serde_json::from_value(value).unwrap()
-    }
 
     #[test]
     fn project_argument_is_parsed_and_other_arguments_are_ignored() {
@@ -426,55 +442,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initialize_reports_the_requested_and_served_project() {
-        let mut server = Server::with_target("127.0.0.1", 9555);
-        server.project = Some("R2".into());
-        *server.served.lock().unwrap() = Some(json!({"projectName":"R2","port":9555}));
-        let init = request(
-            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
-        );
-        let result = server.handle_request(json!(1), &init).await.result.unwrap();
-        let meta = &result["_meta"][PROJECT_META_KEY];
-        assert_eq!(meta["requested"], "R2");
-        assert_eq!(meta["served"]["projectName"], "R2");
-    }
-
-    #[tokio::test]
-    async fn standalone_uses_initialized_protocol_to_shape_tool_results() {
-        for version in ["2025-03-26", "2025-06-18", "2025-11-25"] {
-            let server = Server::with_target("127.0.0.1", 9555);
-            let init = request(
-                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":version}}),
-            );
-            let response = server.handle_request(json!(1), &init).await;
-            assert_eq!(response.result.unwrap()["protocolVersion"], version);
-            let call = request(
-                json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"driver_session","arguments":{"action":"start","port":-1}}}),
-            );
-            let result = server.handle_request(json!(2), &call).await.result.unwrap();
-            assert_eq!(result["isError"], true);
-            assert_eq!(result["content"][0]["type"], "text");
-            assert_eq!(
-                result.get("structuredContent").is_some(),
-                version != "2025-03-26"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn initialize_and_tools_list_do_not_need_the_app() {
-        // No target and no discovery: these must answer without touching the app.
-        let server = Server::new();
-        let init = request(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}));
-        let response = server.handle_request(json!(1), &init).await;
-        assert_eq!(response.result.unwrap()["protocolVersion"], PROTOCOL_LATEST);
-        let list = request(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}));
-        let tools = server.handle_request(json!(2), &list).await.result.unwrap();
-        assert!(tools["tools"].as_array().is_some_and(|t| !t.is_empty()));
-        assert!(server.cached_target().await.is_none());
-    }
-
-    #[tokio::test]
     async fn cancelling_aborts_an_in_flight_request() {
         let in_flight = InFlight::default();
         let mut tasks = JoinSet::new();
@@ -488,10 +455,11 @@ mod tests {
         });
         in_flight.start(request_key(&json!(7)), abort);
 
-        let cancel = request(
-            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}),
+        handle_notification(
+            "notifications/cancelled",
+            &json!({ "requestId": 7 }),
+            &in_flight,
         );
-        handle_notification(&cancel, &in_flight);
         let joined = tasks.join_next().await.unwrap();
         assert!(joined.unwrap_err().is_cancelled());
         assert!(
@@ -519,5 +487,29 @@ mod tests {
         tasks.join_next().await.unwrap().unwrap();
         assert_eq!(rx.recv().await, Some("response"));
         assert!(!in_flight.cancel("\"a\""));
+    }
+
+    #[test]
+    fn a_batch_is_answered_once_all_its_requests_are_done_or_cancelled() {
+        let (out, mut lines) = mpsc::unbounded_channel();
+        let batch = || {
+            Replies::Batch(Arc::new(Batch {
+                out: out.clone(),
+                collected: StdMutex::default(),
+            }))
+        };
+        let (first, second) = {
+            let replies = batch();
+            (replies.clone(), replies)
+        };
+        second.send(json!({ "id": 2 }));
+        drop(second);
+        assert!(lines.try_recv().is_err(), "one request still runs");
+        first.send(json!({ "id": 1 }));
+        drop(first);
+        assert_eq!(lines.try_recv().unwrap(), r#"[{"id":2},{"id":1}]"#);
+        // Only notifications, or everything cancelled.
+        drop(batch());
+        assert!(lines.try_recv().is_err());
     }
 }

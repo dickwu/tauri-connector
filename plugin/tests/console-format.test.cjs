@@ -25,6 +25,21 @@ test('circular, undefined and bigint values do not throw', () => {
   const a = {}; a.self = a;
   assert.equal(format([a, undefined, 10n]), '{"self":"[Circular]"} undefined 10n');
 });
+test('values that fail when they are read do not throw', () => {
+  const fails = () => { throw new Error('not readable'); };
+  const getters = Object.defineProperties({ code: 5 }, { message: { get: fails, enumerable: true }, stack: { get: fails } });
+  assert.equal(format([getters]), '{"code":5}');
+  const bare = Object.create(null);
+  assert.equal(format(['%d %i %f %s', bare, getters, Symbol('x'), bare]), 'NaN NaN NaN {}');
+  const hostile = new Proxy({}, { get: fails, has: fails, ownKeys: fails, getPrototypeOf: fails });
+  // As Immer leaves a draft behind once it has produced the next state.
+  const revoked = [{}, [], () => {}].map(target => { const { proxy, revoke } = Proxy.revocable(target, {}); revoke(); return proxy; });
+  const values = [hostile, { hostile }, ...revoked, { revoked }, Object.assign(new Error('boom'), { name: Symbol('odd') }), Object.assign(() => {}, { toString: fails })];
+  for (const value of values) assert.equal(typeof format([value]), 'string');
+  // All that a page may read of a window from another origin.
+  const foreign = new Proxy({}, { get: (_, key) => key === 'window' ? foreign : fails(), getPrototypeOf: () => null });
+  assert.equal(format([foreign]), '[Window]');
+});
 test('R2-4 Map and Set print their entries instead of {}', () => {
   const map = new Map([['a', 1], [{ k: 2 }, new Set([3, 'x'])]]);
   assert.equal(format([map]), 'Map(2) {"a" => 1,{"k":2} => Set(2) {3,"x"}}');

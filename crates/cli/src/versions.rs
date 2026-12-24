@@ -22,14 +22,79 @@ pub struct VersionWarning {
     pub fix: String,
 }
 
-fn parse(v: &str) -> Option<(u32, u32, u32)> {
-    let v = v.trim().trim_start_matches('v');
-    let mut parts = v.split(['.', '-', '+']);
-    Some((
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-        parts.next()?.parse().ok()?,
-    ))
+/// `X.Y.Z` with an optional pre-release (`0.18.0-rc.1`), ordered as semver
+/// orders it: a pre-release comes before its release. Build metadata is
+/// ignored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Version {
+    numbers: [u64; 3],
+    /// Empty for a release.
+    pre: Vec<PreRelease>,
+}
+
+/// One dot-separated part of a pre-release; the variant order is semver's:
+/// numbers sort before text.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum PreRelease {
+    Number(u64),
+    Text(String),
+}
+
+impl Version {
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let text = text.strip_prefix('v').unwrap_or(text);
+        let text = text.split_once('+').map_or(text, |(version, _)| version);
+        let (numbers, pre) = match text.split_once('-') {
+            Some((numbers, pre)) => (numbers, Some(pre)),
+            None => (text, None),
+        };
+        let mut parts = numbers.split('.').map(|part| part.parse().ok());
+        let numbers = [parts.next()??, parts.next()??, parts.next()??];
+        if parts.next().is_some() {
+            return None;
+        }
+        let pre = pre.map_or(Some(Vec::new()), |pre| {
+            pre.split('.')
+                .map(|part| match part.parse() {
+                    Ok(number) => Some(PreRelease::Number(number)),
+                    Err(_) if part.is_empty() => None,
+                    Err(_) => Some(PreRelease::Text(part.to_string())),
+                })
+                .collect()
+        })?;
+        Some(Self { numbers, pre })
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.numbers
+            .cmp(&other.numbers)
+            .then_with(|| self.pre.is_empty().cmp(&other.pre.is_empty()))
+            .then_with(|| self.pre.cmp(&other.pre))
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [major, minor, patch] = self.numbers;
+        write!(f, "{major}.{minor}.{patch}")?;
+        for (index, part) in self.pre.iter().enumerate() {
+            f.write_str(if index == 0 { "-" } else { "." })?;
+            match part {
+                PreRelease::Number(number) => write!(f, "{number}")?,
+                PreRelease::Text(text) => f.write_str(text)?,
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Every `tauri-connector` on PATH, in PATH order, deduplicated by real
@@ -82,9 +147,12 @@ fn binary_version(bin: &Path) -> Option<String> {
         .output()
         .ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
-    text.split_whitespace()
-        .find(|word| parse(word).is_some())
-        .map(|word| word.trim_start_matches('v').to_string())
+    reported_version(&text).map(|version| version.to_string())
+}
+
+/// The version in `tauri-connector X.Y.Z`, the output of `--version`.
+pub fn reported_version(text: &str) -> Option<Version> {
+    text.split_whitespace().find_map(Version::parse)
 }
 
 /// Version of the formula in a local `dickwu/homebrew-tap` checkout, when
@@ -108,15 +176,15 @@ fn formula_version(text: &str) -> Option<String> {
     for line in text.lines() {
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("version ") {
-            let v = rest.trim().trim_matches('"');
-            if parse(v).is_some() {
-                return Some(v.to_string());
+            if let Some(version) = Version::parse(rest.trim().trim_matches('"')) {
+                return Some(version.to_string());
             }
         }
     }
     text.split(['/', '"'])
-        .find(|part| part.starts_with('v') && parse(part).is_some())
-        .map(|part| part.trim_start_matches('v').to_string())
+        .filter(|part| part.starts_with('v'))
+        .find_map(Version::parse)
+        .map(|version| version.to_string())
 }
 
 fn is_homebrew_path(path: &Path) -> bool {
@@ -166,7 +234,7 @@ fn lock_plugin_source(lock: &str) -> PluginSource {
 }
 
 /// How to bring the app's plugin up to this CLI.
-fn plugin_update_fix(source: PluginSource) -> String {
+pub fn plugin_update_fix(source: PluginSource) -> String {
     const UPDATE: &str = "`cargo update -p tauri-plugin-connector -p connector-client`";
     match source {
         PluginSource::Git => format!(
@@ -174,8 +242,7 @@ fn plugin_update_fix(source: PluginSource) -> String {
         ),
         PluginSource::Path => "the app uses a path dependency on tauri-plugin-connector: update that checkout, then rebuild and restart the app".to_string(),
         PluginSource::Registry | PluginSource::Unknown => format!(
-            "update the app's plugin: `cargo update -p tauri-plugin-connector -p connector-client --precise {CLI_VERSION}` in src-tauri, then rebuild and restart the app (if Cargo.toml pins an older requirement, raise it to \"{major_minor}\" first). Use one shared --precise for both registry crates; do not pass --recursive. Compare Cargo.lock before/after: Cargo may still re-resolve unrelated dependencies when the new requirements need them",
-            major_minor = CLI_VERSION.rsplit_once('.').map_or(CLI_VERSION, |(head, _)| head)
+            "update the app's plugin: `cargo update -p tauri-plugin-connector -p connector-client --precise {CLI_VERSION}` in src-tauri, then rebuild and restart the app (if Cargo.toml pins an older requirement, raise it to \"{CLI_VERSION}\" first). Use one shared --precise for both registry crates; do not pass --recursive. Compare Cargo.lock before/after: Cargo may still re-resolve unrelated dependencies when the new requirements need them"
         ),
     }
 }
@@ -203,14 +270,14 @@ pub fn warnings(
     plugin_source: PluginSource,
 ) -> Vec<VersionWarning> {
     let mut out = Vec::new();
-    let cli = parse(CLI_VERSION);
+    let cli = Version::parse(CLI_VERSION);
     let versions: Vec<&str> = binaries
         .iter()
         .filter_map(|b| b.version.as_deref())
         .collect();
     let distinct = versions
         .iter()
-        .filter_map(|v| parse(v))
+        .filter_map(|v| Version::parse(v))
         .collect::<std::collections::BTreeSet<_>>();
     if distinct.len() > 1 {
         let list = binaries
@@ -226,7 +293,7 @@ pub fn warnings(
             .join(", ");
         let stale = binaries
             .iter()
-            .filter(|b| b.version.as_deref().and_then(parse) < distinct.iter().next_back().copied())
+            .filter(|b| b.version.as_deref().and_then(Version::parse).as_ref() < distinct.last())
             .map(|b| b.path.display().to_string())
             .collect::<Vec<_>>();
         out.push(VersionWarning {
@@ -242,7 +309,7 @@ pub fn warnings(
         });
     }
     if let (Some(plugin), Some(cli)) =
-        (plugin_version.and_then(parse), cli).filter_pair(|p, c| p != c)
+        (plugin_version.and_then(Version::parse), cli.clone()).filter_pair(|p, c| p != c)
     {
         let plugin_text = plugin_version.unwrap_or_default();
         let fix = if plugin > cli {
@@ -269,21 +336,18 @@ pub fn warnings(
             fix,
         });
     }
-    let newest_known = [plugin_version.and_then(parse), cli]
+    let newest_known = [plugin_version.and_then(Version::parse), cli]
         .into_iter()
         .flatten()
         .max();
     if let (Some(_), Some(newest)) =
-        (tap_version.and_then(parse), newest_known).filter_pair(|t, n| t < n)
+        (tap_version.and_then(Version::parse), newest_known).filter_pair(|t, n| t < n)
     {
         out.push(VersionWarning {
             code: "homebrew_tap_stale",
             message: format!(
-                "the local dickwu/homebrew-tap formula is at {}, behind {}.{}.{}",
+                "the local dickwu/homebrew-tap formula is at {}, behind {newest}",
                 tap_version.unwrap_or_default(),
-                newest.0,
-                newest.1,
-                newest.2
             ),
             fix: "run `brew update` before `brew upgrade tauri-connector`".into(),
         });
@@ -314,6 +378,57 @@ mod tests {
             path: PathBuf::from(path),
             version: Some(version.into()),
         }
+    }
+
+    #[test]
+    fn versions_order_like_semver() {
+        let ordered = [
+            "0.17.12",
+            "0.18.0-alpha",
+            "0.18.0-alpha.1",
+            "0.18.0-alpha.beta",
+            "0.18.0-beta.2",
+            "0.18.0-beta.11",
+            "0.18.0-rc.1",
+            "0.18.0",
+            "0.18.1",
+            "1.0.0",
+        ];
+        for pair in ordered.windows(2) {
+            let [a, b] = [pair[0], pair[1]].map(|v| Version::parse(v).unwrap());
+            assert!(a < b, "{a} < {b}");
+        }
+        assert_eq!(
+            Version::parse("v0.18.0-rc.1+build.7"),
+            Version::parse(" 0.18.0-rc.1 ")
+        );
+        for text in ["0.17.12", "0.18.0-rc.1"] {
+            assert_eq!(Version::parse(text).unwrap().to_string(), text);
+        }
+        for bad in [
+            "",
+            "bad",
+            "1.2",
+            "1.2.3.4",
+            "1.2.x",
+            "1.2.3-",
+            "tauri-connector",
+        ] {
+            assert_eq!(Version::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_pre_release_plugin_is_older_than_its_release() {
+        let next = Version::parse(CLI_VERSION).unwrap();
+        let found = warnings(
+            &[],
+            Some(&format!("{next}-rc.1")),
+            None,
+            PluginSource::Unknown,
+        );
+        assert_eq!(found[0].code, "cli_plugin_version_mismatch");
+        assert!(found[0].message.contains("newer than"), "{found:?}");
     }
 
     #[test]

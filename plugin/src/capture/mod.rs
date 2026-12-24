@@ -1,15 +1,32 @@
 //! Authorized, process-local IPC observation. Capture never mutates workflow history.
+mod events;
+mod log_queue;
+mod monitor;
 mod redact;
 mod store;
-use crate::{bridge::Bridge, state::PluginState};
+use crate::workflow::resources::{LEASE_QUEUE_WAIT, LeaseRequest};
+use crate::{
+    bridge::{Bridge, BridgeError},
+    identity,
+    state::PluginState,
+};
+use connector_client::outcome::WorkflowError;
+pub(crate) use events::is_event_name;
+use log_queue::LogQueue;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, MutexGuard, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
 use store::Store;
+
+/// How long a new page has to come up. After that its window's log and
+/// sessions wait for the next page.
+const REAPPLY_WITHIN: Duration = Duration::from_secs(30);
+const REAPPLY_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -44,7 +61,7 @@ impl CaptureOptions {
             || self.commands.iter().any(|c| c.is_empty() || c.len() > 256)
         {
             return Err(error(
-                "invalid_argument",
+                "invalid_arguments",
                 "Invalid capture policy or command filter",
             ));
         }
@@ -63,6 +80,10 @@ pub struct CaptureService {
     operations: tokio::sync::Mutex<()>,
     maintenance_started: AtomicBool,
     wake: Arc<tokio::sync::Notify>,
+    listeners: Mutex<events::Listeners>,
+    event_log: OnceLock<Arc<LogQueue<events::ReceivedEvent>>>,
+    monitors: Mutex<HashMap<String, monitor::Monitor>>,
+    ipc_log: OnceLock<Arc<LogQueue<Value>>>,
 }
 impl Drop for CaptureService {
     fn drop(&mut self) {
@@ -70,6 +91,19 @@ impl Drop for CaptureService {
     }
 }
 impl CaptureService {
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Write out what is on its way to the event and IPC logs, so that a read
+    /// or a clear of them covers everything recorded before it.
+    pub(crate) async fn flush_logs(&self) {
+        if let Some(log) = self.event_log.get() {
+            log.flush().await;
+        }
+        if let Some(log) = self.ipc_log.get() {
+            log.flush().await;
+        }
+    }
     fn start_maintenance(
         self: &Arc<Self>,
         workflow: &Arc<crate::workflow::WorkflowService>,
@@ -90,7 +124,7 @@ impl CaptureService {
                 };
                 let serial = service.operations.lock().await;
                 let jobs = {
-                    let mut store = service.store.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut store = service.store();
                     store.authorize_domains(|g| workflow.inspection_authorized(g));
                     store.expire();
                     store.take_cleanup()
@@ -99,7 +133,7 @@ impl CaptureService {
                     expire_page_leases(&bridge, job).await;
                 }
                 let next = {
-                    let mut store = service.store.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut store = service.store();
                     store.expire();
                     store.next_deadline()
                 };
@@ -115,110 +149,131 @@ impl CaptureService {
         });
     }
     pub fn set_preview_commands(&self, commands: Vec<String>) {
-        self.store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .preview_commands = commands
+        self.store().preview_commands = commands
             .into_iter()
             .filter(|s| !s.is_empty() && s.len() <= 256)
             .take(50)
             .collect();
     }
     pub fn set_preview_paths(&self, paths: Vec<String>) {
-        self.store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .preview_paths = paths
+        self.store().preview_paths = paths
             .into_iter()
             .filter(|s| !s.is_empty() && s.len() <= 256)
             .take(50)
             .collect();
     }
+    /// What a page observed: events for its sessions, calls for its log, or
+    /// both. The answer tells it which of the two to go on with.
     pub fn ingest(
         &self,
         window: &str,
         payload: Value,
         workflow: &crate::workflow::WorkflowService,
     ) -> Value {
-        let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        store.expire();
-        store.authorize_domains(|generation| workflow.inspection_authorized(generation));
-        let accepted = payload
-            .get("sourceId")
-            .and_then(Value::as_str)
-            .is_some_and(|source| store.accepts_source(window, source));
-        if accepted {
-            store.ingest(window, payload);
-        }
+        let logged = payload
+            .get("monitor")
+            .is_some_and(|batch| self.record_calls(window, batch));
+        let source = payload["sourceId"].as_str().map(str::to_owned);
+        let captured = source.is_some_and(|source| {
+            let mut store = self.store();
+            store.expire();
+            store.authorize_domains(|generation| workflow.inspection_authorized(generation));
+            let accepted = store.accepts_source(window, &source);
+            if accepted {
+                store.ingest(window, payload);
+            }
+            accepted
+        });
         self.wake.notify_one();
-        json!({"accepted":accepted,"continueCapture":accepted})
+        json!({
+            "accepted": captured || logged,
+            "continueCapture": captured,
+            "continueMonitor": logged,
+        })
     }
     pub fn window_closed(&self, window: &str) {
-        self.store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .interrupt_window(window);
+        self.detach_monitor(window);
+        self.store().interrupt_window(window);
         self.wake.notify_one();
     }
     pub fn revoke_all(&self) {
-        self.store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .authorize_domains(|_| false);
+        self.store().authorize_domains(|_| false);
         self.wake.notify_one();
     }
-    /// Called after an observed navigation/window lifecycle change. Never replays business IPC.
+    /// The page of `window` is ready. Gives it the log and the sessions that
+    /// outlived the last page. Never replays business IPC, and sends nothing
+    /// when there is nothing to put back.
     pub async fn page_changed(&self, window: &str, state: &PluginState, bridge: &Bridge) {
-        let _serial = self.operations.lock().await;
-        {
-            let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-            store.authorize_domains(|g| state.workflow.inspection_authorized(g));
-            store.expire();
-            store.interrupt_window(window);
-        }
-        if !self
-            .store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .has_follow_session(window)
-        {
+        let wanted = || self.monitor_wanted(window) || self.store().follow_wanted(window);
+        if !wanted() {
             return;
         }
-        if state.workflow.recover_before_inspection().await.is_err() {
-            return;
-        }
-        let Ok(_lease) = state
-            .workflow
-            .resources
-            .try_acquire(vec!["backend".into(), format!("ui/window/{window}")])
-        else {
-            return;
-        };
-        if let Ok(context) = bridge.runtime_context(window, 2000).await {
-            let (source, config) = {
-                let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-                let source = store.source(window, json!(context));
-                store.follow_source(window, &source);
-                let config = store.config(&source);
-                (source, config)
-            };
-            if config["enabled"] == true {
-                let domain = self
-                    .store
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .active_domain(&source);
-                let reply = apply(bridge, window, config, &|| {
-                    domain.is_some_and(|g| state.workflow.inspection_authorized(g))
-                })
-                .await;
-                let mut store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-                if let Ok(ref acknowledgement) = reply {
-                    store.note_source_hook(&source, acknowledgement);
+        let document = identity::bridge_key(window);
+        let deadline = tokio::time::Instant::now() + REAPPLY_WITHIN;
+        loop {
+            // Shared: it waits for a command that is using the window. A
+            // quarantine is about the app's data, so it does not matter here.
+            let request = LeaseRequest::shared([format!("ui/window/{window}")])
+                .held_by("ipc capture after a page load");
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let arbiter = &state.workflow.resources;
+            match arbiter.acquire_within(request, remaining).await {
+                Ok(_lease) => {
+                    if self.monitor_wanted(window) {
+                        let _ = self.start_log(window, state, bridge).await;
+                    }
+                    if self.store().follow_wanted(window) {
+                        self.follow(window, state, bridge).await;
+                    }
                 }
-                store.acknowledge_source(&source, reply.is_ok());
+                Err(busy) => {
+                    let message = busy["message"].as_str().unwrap_or("The window is in use");
+                    let busy = WorkflowError::new("resource_busy", "acquiring", message);
+                    self.monitor_problem(window, &busy);
+                    self.store().follow_problem(window, &busy);
+                }
             }
+            if !wanted()
+                || tokio::time::Instant::now() >= deadline
+                || !identity::verify_bridge_key(window, &document)
+            {
+                return;
+            }
+            tokio::time::sleep(REAPPLY_EVERY).await;
         }
+    }
+
+    /// Have the new page observe for the sessions that follow their window.
+    async fn follow(&self, window: &str, state: &PluginState, bridge: &Bridge) {
+        let _serial = self.operations.lock().await;
+        let context = match bridge.runtime_context(window, 2000).await {
+            Ok(context) => context,
+            Err(cause) => {
+                self.store().follow_problem(window, &bridge_error(cause));
+                return;
+            }
+        };
+        let authorized = |domain| state.workflow.inspection_authorized(domain);
+        let (source, mut config, domain) = {
+            let mut store = self.store();
+            store.authorize_domains(authorized);
+            store.expire();
+            let source = store.source(window, json!(context));
+            store.follow_source(window, &source);
+            let (config, domain) = (store.config(&source), store.active_domain(&source));
+            (source, config, domain)
+        };
+        if config["enabled"] != true {
+            return;
+        }
+        // These sessions were running when the page began to load.
+        config["startup"] = json!(true);
+        let reply = apply(bridge, window, config, &|| domain.is_some_and(authorized)).await;
+        let mut store = self.store();
+        if let Ok(acknowledgement) = &reply {
+            store.note_source_hook(&source, acknowledgement);
+        }
+        store.acknowledge_source(&source, reply.err());
     }
 }
 async fn expire_page_leases(bridge: &Bridge, job: Value) {
@@ -249,39 +304,83 @@ fn now_ms() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
+fn bridge_error(cause: BridgeError) -> WorkflowError {
+    crate::handlers::bridge_error_outcome(cause)
+        .error
+        .unwrap_or_else(|| WorkflowError::new("execution_failed", "inspection", "No reason given"))
+}
+/// Whether asking the page again can help. Installing the connector's hook
+/// twice is harmless, so a missing answer is no obstacle.
+fn transient(error: &WorkflowError) -> bool {
+    error.retryable_before_dispatch
+        || matches!(error.code.as_str(), "outcome_unknown" | "resource_busy")
+        || error.reason.as_deref() == Some("self_test_timeout")
+}
+/// Why a page does not observe its IPC calls, from what its script answered.
+fn unobserved(reply: &Value) -> WorkflowError {
+    let reason = reply["reason"].as_str();
+    let message = match reason {
+        Some("post_message") => "This page sends its IPC calls with postMessage, through an object that wry freezes, so they cannot be observed. Tauri does that for the rest of a page's life once its IPC protocol has failed: usually because connect-src in the app's Content Security Policy lacks `ipc: http://ipc.localhost`, or because a command returned text that is not JSON with `tauri::ipc::Response`. Correct that and reload the page".into(),
+        Some("hook_bypassed") => "Another script replaced the function that sends this page's IPC calls (window.fetch) with one that does not call the function it replaced, so the calls cannot be observed".into(),
+        Some("self_test_refused") => format!(
+            "Tauri refused the connector's own command, so this page could not report its IPC calls. Grant `connector:default` to the window in the app's capabilities. Tauri said: {}",
+            reply["detail"].as_str().unwrap_or_default()
+        ),
+        Some("self_test_timeout") => "The page did not finish a test IPC call, or hand over what it has recorded, in time. It may still be loading, or its main thread is busy".into(),
+        Some("page_changed") => "The window shows a new page, which is told to observe its IPC calls when it is ready. Ask again in a moment".into(),
+        _ => match (reply["error"].as_str(), reply["code"].as_str()) {
+            (Some(error), _) => error.into(),
+            (None, Some(code)) => format!("The page refused to observe its IPC calls: {code}"),
+            (None, None) => "The page did not confirm that it observes its IPC calls".into(),
+        },
+    };
+    let mut error = WorkflowError::new("observation_failed", "inspection", message);
+    error.reason = reason.map(str::to_owned);
+    error
+}
+/// Say in a report why a page does not observe.
+fn explain(report: &mut Value, problem: &WorkflowError) {
+    report["reason"] = reason_of(problem).into();
+    report["message"] = problem.message.as_str().into();
+}
+fn reason_of(problem: &WorkflowError) -> &str {
+    problem.reason.as_ref().unwrap_or(&problem.code)
+}
+/// Asks the capture script of the window's page.
+async fn ask_capture(
+    bridge: &Bridge,
+    window: &str,
+    args: Value,
+    authorize: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<Value, WorkflowError> {
+    #[cfg(test)]
+    if let Some(reply) = service_tests::page_reply(&args) {
+        return Ok(reply);
+    }
+    let request_id = uuid::Uuid::new_v4().to_string();
+    bridge
+        .execute_runtime_authorized(window, "ipcCapture", args, 2000, &request_id, authorize)
+        .await
+        .map_err(bridge_error)
+}
 async fn apply(
     bridge: &Bridge,
     window: &str,
     mut config: Value,
     authorize: &(dyn Fn() -> bool + Send + Sync),
-) -> Result<Value, Value> {
+) -> Result<Value, WorkflowError> {
     let expected = config["context"].clone();
     let desired = config["enabled"] == true;
     config["action"] = json!("configure");
     config["selfTest"] = json!(desired);
-    let result = bridge
-        .execute_runtime_authorized(
-            window,
-            "ipcCapture",
-            config,
-            2000,
-            &uuid::Uuid::new_v4().to_string(),
-            authorize,
-        )
-        .await
-        .map_err(|_| {
-            error(
-                "observation_failed",
-                "Capture hook did not acknowledge configuration",
-            )
-        })?;
-    if result["applied"] != json!(desired) || result["context"] != expected {
-        return Err(error(
-            "observation_failed",
-            "Capture hook acknowledgement does not match execution context",
-        ));
+    let reply = ask_capture(bridge, window, config, authorize).await?;
+    if reply["applied"] != json!(desired) || reply["context"] != expected {
+        return Err(unobserved(&reply));
     }
-    Ok(result)
+    Ok(reply)
+}
+fn revoked() -> Value {
+    error("unauthorized", "Capture authorization was revoked")
 }
 pub async fn handle(
     tool: &str,
@@ -317,261 +416,289 @@ pub async fn handle(
             .keys()
             .any(|key| !allowed.contains(&key.as_str()))
     {
-        return Err(error("invalid_argument", "Unknown IPC capture argument"));
+        return Err(error("invalid_arguments", "Unknown IPC capture argument"));
     }
     if tool == "ipc_query" {
-        for field in ["limit", "maxBytes"] {
-            if args.get(field).is_some_and(|v| v.as_u64().is_none()) {
-                return Err(error(
-                    "invalid_argument",
-                    "Query bounds must be positive integers",
-                ));
-            }
-        }
-        for field in ["cursor", "invocationId"] {
-            if args
-                .get(field)
-                .is_some_and(|v| v.as_str().is_none_or(|s| s.is_empty() || s.len() > 256))
-            {
-                return Err(error("invalid_argument", "Invalid capture query filter"));
-            }
-        }
-        if args
-            .get("phase")
-            .is_some_and(|v| !matches!(v.as_str(), Some("started" | "succeeded" | "failed")))
-        {
-            return Err(error("invalid_argument", "Invalid capture phase"));
-        }
-        let id = required(args, "captureSessionId")?;
-        let mut store = state
-            .capture
-            .store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        store.expire();
-        store.authorize_domains(|g| state.workflow.inspection_authorized(g));
-        let result = store.query(id, domain, args)?;
-        if !state.workflow.inspection_authorized(domain) {
-            return Err(error("unauthorized", "Capture authorization was revoked"));
-        }
-        return Ok(result);
+        return query(args, domain, state, bridge).await;
     }
     if tool != "ipc_capture" {
         return Err(error("unsupported_feature", "Unknown capture operation"));
     }
-    let action = required(args, "action")?;
-    let _serial = state.capture.operations.lock().await;
-    if !state.workflow.inspection_authorized(domain) {
-        return Err(error("unauthorized", "Capture authorization was revoked"));
-    }
-    let result = match action {
-        "start" => {
-            if args.get("captureSessionId").is_some() {
-                return Err(error(
-                    "invalid_argument",
-                    "Start does not accept captureSessionId",
-                ));
-            }
-            let window = args
-                .get("windowId")
-                .map(|_| required(args, "windowId"))
-                .transpose()?
-                .unwrap_or("main");
-            let options: CaptureOptions =
-                serde_json::from_value(args.get("options").cloned().unwrap_or(json!({})))
-                    .map_err(|_| error("invalid_argument", "Invalid capture options"))?;
-            options.validate()?;
-            state.workflow.recover_before_inspection().await?;
-            let provisional = {
-                let mut store = state
-                    .capture
-                    .store
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                store.expire();
-                if store.reservation.is_none() {
-                    Some(state.workflow.reserve_inspection_memory(16 * 1024 * 1024)?)
-                } else {
-                    None
-                }
-            };
-            // Hook installation is a UI mutation and cannot cross unknown-write quarantine.
-            let _lease = state
-                .workflow
-                .resources
-                .try_acquire(vec!["backend".into(), format!("ui/window/{window}")])?;
-            let context = json!(
-                bridge
-                    .runtime_context(window, 2000)
-                    .await
-                    .map_err(|_| error(
-                        "runtime_unavailable",
-                        "Cannot establish capture execution context"
-                    ))?
-            );
-            if !state.workflow.inspection_authorized(domain) {
-                return Err(error("unauthorized", "Capture authorization was revoked"));
-            }
-            let (id, config) = {
-                let mut store = state
-                    .capture
-                    .store
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                store.expire();
-                store.authorize_domains(|g| state.workflow.inspection_authorized(g));
-                let source = store.source(window, context);
-                let charge = if store.reservation.is_none() {
-                    Some(match provisional {
-                        Some(charge) => charge,
-                        None => state.workflow.reserve_inspection_memory(16 * 1024 * 1024)?,
-                    })
-                } else {
-                    None
-                };
-                let id = store.start_at(domain, window, options, &source, requested_at)?;
-                if store.reservation.is_none() {
-                    store.reservation = charge;
-                }
-                let config = store.config(&source);
-                (id, config)
-            };
-            state.capture.start_maintenance(&state.workflow, bridge);
-            let applied = apply(bridge, window, config, &|| {
-                state.workflow.inspection_authorized(domain)
-            })
-            .await;
-            if !state.workflow.inspection_authorized(domain) {
-                state.capture.revoke_all();
-                return Err(error("unauthorized", "Capture authorization was revoked"));
-            }
-            match applied {
-                Ok(ref acknowledgement) => {
-                    let mut store = state
-                        .capture
-                        .store
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    store.expire();
-                    store.note_hook(&id, acknowledgement);
-                    store.acknowledge(&id, true);
-                    store.status(&id, domain)
-                }
-                Err(cause) => {
-                    let rollback = {
-                        let mut store = state
-                            .capture
-                            .store
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        let config = store.stop_config(&id, domain).ok().flatten();
-                        store.remove(&id);
-                        config
-                    };
-                    if let Some(mut config) = rollback {
-                        config["drain"] = json!(true);
-                        let enabled = config["enabled"] == true;
-                        let _ = apply(bridge, window, config, &|| {
-                            !enabled || state.workflow.inspection_authorized(domain)
-                        })
-                        .await;
-                    }
-                    Err(cause)
-                }
-            }
-        }
-        "status" | "stop" => {
+    let result = match required(args, "action")? {
+        "start" => start(args, domain, requested_at, state, bridge).await,
+        action @ ("status" | "stop") => {
             if args.get("windowId").is_some() || args.get("options").is_some() {
                 return Err(error(
-                    "invalid_argument",
+                    "invalid_arguments",
                     "Status and stop only accept captureSessionId",
                 ));
             }
             let id = required(args, "captureSessionId")?;
-            let window = state
-                .capture
-                .store
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .window(id, domain)?;
             if action == "stop" {
-                let config = state
-                    .capture
-                    .store
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .stop_config(id, domain)?;
-                let acknowledgement = if let Some(config) = config {
-                    let enabled = config["enabled"] == true;
-                    Some(
-                        apply(bridge, &window, config, &|| {
-                            !enabled || state.workflow.inspection_authorized(domain)
-                        })
-                        .await,
-                    )
-                } else {
-                    None
-                };
-                let mut store = state
-                    .capture
-                    .store
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                let cleanup = acknowledgement
-                    .as_ref()
-                    .is_none_or(|r| r.as_ref().is_ok_and(|v| v["drainConfirmed"] == true));
-                if !cleanup {
-                    let missing = acknowledgement
-                        .as_ref()
-                        .and_then(|r| r.as_ref().ok())
-                        .and_then(|v| v["queuedEvents"].as_u64())
-                        .unwrap_or(0)
-                        .saturating_add(1);
-                    store.note_gap(id, missing);
-                }
-                let mut result = store.stop(id, domain)?;
-                result["hookCleanupAcknowledged"] = json!(cleanup);
-                Ok(result)
+                stop(id, domain, state, bridge).await
             } else {
-                let probe = bridge
-                    .execute_runtime_authorized(
-                        &window,
-                        "ipcCapture",
-                        json!({"action":"status"}),
-                        2000,
-                        &uuid::Uuid::new_v4().to_string(),
-                        &|| state.workflow.inspection_authorized(domain),
-                    )
-                    .await;
-                let mut store = state
-                    .capture
-                    .store
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                let current = store.status(id, domain)?;
-                let matches = probe
-                    .as_ref()
-                    .is_ok_and(|p| p["context"] == current["context"] && p["applied"] == true);
-                if current["desired"] == true && !matches {
-                    store.interrupt_window(&window);
-                }
-                let mut result = store.status(id, domain)?;
-                result["hookStatus"] =
-                    probe.unwrap_or_else(|_| json!({"applied":null,"coverage":"unavailable"}));
-                Ok(result)
+                status(id, domain, state, bridge).await
             }
         }
         _ => Err(error(
-            "invalid_argument",
+            "invalid_arguments",
             "Capture action must be start, status, or stop",
         )),
     };
     state.capture.wake.notify_one();
     if !state.workflow.inspection_authorized(domain) {
         state.capture.revoke_all();
-        return Err(error("unauthorized", "Capture authorization was revoked"));
+        return Err(revoked());
     }
     result
+}
+async fn query(
+    args: &Value,
+    domain: u64,
+    state: &PluginState,
+    bridge: &Bridge,
+) -> Result<Value, Value> {
+    for field in ["limit", "maxBytes"] {
+        if args.get(field).is_some_and(|v| v.as_u64().is_none()) {
+            return Err(error(
+                "invalid_arguments",
+                "Query bounds must be positive integers",
+            ));
+        }
+    }
+    for field in ["cursor", "invocationId"] {
+        if args
+            .get(field)
+            .is_some_and(|v| v.as_str().is_none_or(|s| s.is_empty() || s.len() > 256))
+        {
+            return Err(error("invalid_arguments", "Invalid capture query filter"));
+        }
+    }
+    if args
+        .get("phase")
+        .is_some_and(|v| !matches!(v.as_str(), Some("started" | "succeeded" | "failed")))
+    {
+        return Err(error("invalid_arguments", "Invalid capture phase"));
+    }
+    let id = required(args, "captureSessionId")?;
+    // Without the page's word, no events could also mean that it misses them.
+    let observing = check(id, domain, state, bridge).await?;
+    let mut store = state.capture.store();
+    store.expire();
+    store.authorize_domains(|g| state.workflow.inspection_authorized(g));
+    let mut result = store.query(id, domain, args)?;
+    if !state.workflow.inspection_authorized(domain) {
+        return Err(revoked());
+    }
+    if result["desired"] == true
+        && let Some((observing, _)) = observing
+    {
+        result["applied"] = json!(observing.as_ref().ok());
+        if let Err(problem) = observing {
+            result["reason"] = reason_of(&problem).into();
+        }
+    }
+    Ok(result)
+}
+async fn start(
+    args: &Value,
+    domain: u64,
+    requested_at: Instant,
+    state: &PluginState,
+    bridge: &Bridge,
+) -> Result<Value, Value> {
+    if args.get("captureSessionId").is_some() {
+        return Err(error(
+            "invalid_arguments",
+            "Start does not accept captureSessionId",
+        ));
+    }
+    let window = args
+        .get("windowId")
+        .map(|_| required(args, "windowId"))
+        .transpose()?
+        .unwrap_or("main");
+    let options: CaptureOptions =
+        serde_json::from_value(args.get("options").cloned().unwrap_or(json!({})))
+            .map_err(|_| error("invalid_arguments", "Invalid capture options"))?;
+    options.validate()?;
+    let capture = &state.capture;
+    // Hook installation is a UI mutation and cannot cross unknown-write
+    // quarantine. The lease comes before `operations` here and after a page load.
+    let request = LeaseRequest::exclusive(["backend".into(), format!("ui/window/{window}")])
+        .held_by("ipc_capture start");
+    let _lease = state
+        .workflow
+        .resources
+        .acquire_within(request, LEASE_QUEUE_WAIT)
+        .await?;
+    let _serial = capture.operations.lock().await;
+    let provisional = {
+        let mut store = capture.store();
+        store.expire();
+        if store.reservation.is_none() {
+            Some(state.workflow.reserve_inspection_memory(16 * 1024 * 1024)?)
+        } else {
+            None
+        }
+    };
+    let context = bridge
+        .runtime_context(window, 2000)
+        .await
+        .map_err(|cause| json!(bridge_error(cause)))?;
+    if !state.workflow.inspection_authorized(domain) {
+        return Err(revoked());
+    }
+    let (id, source, config) = {
+        let mut store = capture.store();
+        store.expire();
+        store.authorize_domains(|g| state.workflow.inspection_authorized(g));
+        let source = store.source(window, json!(context));
+        let charge = if store.reservation.is_none() {
+            Some(match provisional {
+                Some(charge) => charge,
+                None => state.workflow.reserve_inspection_memory(16 * 1024 * 1024)?,
+            })
+        } else {
+            None
+        };
+        let id = store.start_at(domain, window, options, &source, requested_at)?;
+        if store.reservation.is_none() {
+            store.reservation = charge;
+        }
+        let config = store.config(&source);
+        (id, source, config)
+    };
+    capture.start_maintenance(&state.workflow, bridge);
+    let applied = apply(bridge, window, config, &|| {
+        state.workflow.inspection_authorized(domain)
+    })
+    .await;
+    if !state.workflow.inspection_authorized(domain) {
+        capture.revoke_all();
+        return Err(revoked());
+    }
+    match applied {
+        Ok(acknowledgement) => {
+            let mut store = capture.store();
+            store.expire();
+            store.note_source_hook(&source, &acknowledgement);
+            store.acknowledge_source(&source, None);
+            store.status(&id, domain)
+        }
+        Err(cause) => {
+            let rollback = {
+                let mut store = capture.store();
+                let config = store.stop_config(&id, domain).ok().flatten();
+                store.remove(&id);
+                config
+            };
+            if let Some(mut config) = rollback {
+                config["drain"] = json!(true);
+                let enabled = config["enabled"] == true;
+                let _ = apply(bridge, window, config, &|| {
+                    !enabled || state.workflow.inspection_authorized(domain)
+                })
+                .await;
+            }
+            Err(json!(cause))
+        }
+    }
+}
+async fn stop(id: &str, domain: u64, state: &PluginState, bridge: &Bridge) -> Result<Value, Value> {
+    let capture = &state.capture;
+    // Later nothing would show that calls were missed.
+    check(id, domain, state, bridge).await?;
+    let _serial = capture.operations.lock().await;
+    if !state.workflow.inspection_authorized(domain) {
+        return Err(revoked());
+    }
+    let (window, config) = {
+        let store = capture.store();
+        (store.target(id, domain)?.0, store.stop_config(id, domain)?)
+    };
+    let acknowledgement = match config {
+        Some(config) => {
+            let enabled = config["enabled"] == true;
+            let authorize = || !enabled || state.workflow.inspection_authorized(domain);
+            Some(apply(bridge, &window, config, &authorize).await)
+        }
+        None => None,
+    };
+    let mut store = capture.store();
+    let cleaned = acknowledgement
+        .as_ref()
+        .is_none_or(|r| r.as_ref().is_ok_and(|v| v["drainConfirmed"] == true));
+    if !cleaned {
+        let missing = acknowledgement
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|v| v["queuedEvents"].as_u64())
+            .unwrap_or(0)
+            .saturating_add(1);
+        store.note_gap(id, missing);
+    }
+    if let Some(Ok(reply)) = &acknowledgement {
+        store.count_dropped(reply);
+    }
+    let mut result = store.stop(id, domain)?;
+    result["hookCleanupAcknowledged"] = json!(cleaned);
+    if let Some(Err(cause)) = acknowledgement {
+        result["hookCleanupError"] = json!(cause);
+    }
+    Ok(result)
+}
+/// Reads only. A page that does not answer leaves the session as it is.
+async fn status(
+    id: &str,
+    domain: u64,
+    state: &PluginState,
+    bridge: &Bridge,
+) -> Result<Value, Value> {
+    let observing = check(id, domain, state, bridge).await?;
+    let mut store = state.capture.store();
+    store.expire();
+    let mut result = store.status(id, domain)?;
+    let Some((observing, hook)) = observing else {
+        return Ok(result);
+    };
+    if result["desired"] == true {
+        result["applied"] = json!(observing.as_ref().ok());
+        if let Err(problem) = &observing {
+            explain(&mut result, problem);
+        }
+    }
+    result["hookStatus"] = hook;
+    Ok(result)
+}
+/// Whether the page of a running session observes now, or why nobody knows,
+/// and what it reports about its hook. An app can replace the function that the
+/// hook wraps, and Tauri can change to a transport that hides its calls: nobody
+/// tells the host.
+async fn check(
+    id: &str,
+    domain: u64,
+    state: &PluginState,
+    bridge: &Bridge,
+) -> Result<Option<(Result<bool, WorkflowError>, Value)>, Value> {
+    let (window, source) = {
+        let mut store = state.capture.store();
+        store.expire();
+        if store.status(id, domain)?["desired"] != true {
+            return Ok(None);
+        }
+        store.target(id, domain)?
+    };
+    let authorize = || state.workflow.inspection_authorized(domain);
+    let hook = ask_capture(bridge, &window, json!({"action":"status"}), &authorize).await;
+    Ok(Some(match hook {
+        Ok(hook) => (state.capture.store().note_check(&source, &hook), hook),
+        Err(problem) => {
+            let hook =
+                json!({"status":"unknown","applied":null,"coverage":"unavailable","error":problem});
+            (Err(problem), hook)
+        }
+    }))
 }
 fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, Value> {
     args.get(key)
@@ -579,7 +706,7 @@ fn required<'a>(args: &'a Value, key: &str) -> Result<&'a str, Value> {
         .filter(|s| !s.is_empty() && s.len() <= 256)
         .ok_or_else(|| {
             error(
-                "invalid_argument",
+                "invalid_arguments",
                 "Required capture identifier is missing or invalid",
             )
         })

@@ -1,6 +1,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
+const {spawnSync}=require('node:child_process');
 const {chromium}=require('playwright');
 
 test('UP-T037 UP-PK021 selected metadata uses strict actionability when the center is covered',async()=>{
@@ -18,4 +19,13 @@ test('UP-T037 UP-PK021 selected metadata uses strict actionability when the cent
     assert.equal(result.status,'selected');assert.equal(result.selection.tag,'button');
     assert.equal(result.selection.actionable,false,'An observable edge does not make the strict center-click actionable');
   } finally {await browser.close();}
+});
+
+test('a missing browser fails the picker suite at once instead of hanging it',()=>{
+  const env={...process.env,PLAYWRIGHT_BROWSERS_PATH:'/no-browser-is-installed-here'};
+  delete env.NODE_TEST_CONTEXT;
+  const run=spawnSync(process.execPath,['plugin/tests/picker.test.cjs'],{env,encoding:'utf8',timeout:60000});
+  assert.equal(run.signal,null,'the suite was still running after a minute');
+  assert.notEqual(run.status,0);
+  assert.match(run.stdout,/npx playwright install/u);
 });

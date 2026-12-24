@@ -1,114 +1,100 @@
-# Application-owned workflows
+# How workflows work
 
-Workflow v1 executes known short sequences inside the Tauri application. The CLI and both MCP servers submit or inspect a run; they do not execute another copy of its steps. Existing single tools and `batch_actions` remain available.
+A workflow is a short list of known steps that the app runs by itself. This page explains what the app does with it and why. How to write a spec and read a report is in [mcp-tools.md](../skill/references/mcp-tools.md#workflow-tools), the commands are in [cli-commands.md](../skill/references/cli-commands.md#workflows).
 
-## APIs and authorization
+The plugin owns the runs. The CLI and both MCP servers only send a spec and read reports, so a client can disconnect, come back and read the same run. None of them has a second implementation of the steps.
 
-The host enables workflows with `ConnectorBuilder::workflow_token(...)` or `TAURI_CONNECTOR_WORKFLOW_TOKEN`. Tokens must contain at least 32 bytes. The CLI and standalone MCP read the same environment variable; embedded MCP callers supply `authToken` outside the spec. Capabilities are readable without a token. Run creation, history, cancellation and resume require authorization. The application rechecks host token authorization before each dispatched step, so revocation stops later dispatch. It also validates the current WebView origin against bundled, development, or explicitly configured host origins before injection; navigation outside those origins is rejected. Do not put tokens in `inputs`, files, logs or prompts containing a workflow spec.
+| Part | Code |
+|---|---|
+| Spec, expressions, validation, outcomes | `crates/client/src/workflow/`, `crates/client/src/outcome.rs` |
+| Runs, leases, journal, redaction | `plugin/src/workflow/` |
+| Finding elements, acting and observing in the page | `plugin/src/workflow/page.js`, with the helpers that single commands use |
 
-| Tool | Required arguments | Optional arguments |
-| --- | --- | --- |
-| `workflow_capabilities` | none | `windowId` |
-| `workflow_run` | `spec`, `authToken` | `waitMs` (0–30000, default 1000) |
-| `workflow_get` | `runId`, `authToken` | `cursor`, `include: ["steps", "events", "evidence"]`, `evidenceId`, `offset` |
-| `workflow_cancel` | `runId`, `authToken` | none |
-| `workflow_resume` | `runId`, `expectedRevision`, `checkpointId`, `intent`, `authToken` | none |
+## Access
 
-`intent` is `continue` or `reconcile`. `waitMs` bounds response waiting, not run execution, and is excluded from the spec fingerprint. A disconnected client can retrieve the same run. Reuse the same `runKey` and identical spec if the submission response is lost. A changed spec with the same key produces `run_key_conflict`.
+- Workflows need a token of at least 32 bytes, set with `ConnectorBuilder::workflow_token(...)` or `TAURI_CONNECTOR_WORKFLOW_TOKEN`. Only `workflow_capabilities` works without it.
+- The token is checked again before each step. After the app changes or removes it, no further step is sent.
+- A run belongs to the token that started it. With another token it is not found.
+- Steps only run in the app's own pages: the bundled ones, the `devUrl` and the window URLs of the Tauri configuration. Anywhere else a step fails with `origin_not_injected`.
+- Keep the token out of specs, `inputs` and logs.
 
-Direct WebSocket clients use `{ "id": "request-id", "type": "workflow", "operation": "workflow_run", "args": { "spec": {}, "authToken": "..." } }`. This is an example envelope; the spec must be valid. `bridge_status.workflowProtocolVersion` is `1` for supporting applications. The CLI/standalone MCP check this before sending workflow commands to an older plugin.
-
-## Specification
-
-Required fields are `schemaVersion: 1`, a nonempty `runKey`, and 1–100 `steps`. Only `mode: "strict"` and `schedule: "sequential"` are accepted. The default `windowId` is `main`; each step can override it. The default deadline is 60000 ms, with a 300000 ms maximum. Specs are capped at 256 KiB; resolved values and inputs are bounded separately.
-
-Each step has an `id`, `op`, optional `timeoutMs`, optional `expect`, and operation-specific fields:
-
-| Operation | Fields |
-| --- | --- |
-| `click` | `target` |
-| `fill`, `type` | `target`, `value` |
-| `press` | `key`, optional `target` |
-| `wait` | `condition` |
-| `query` | `target`, `query: { "kind": "value" \| "text" \| "attribute", "name": "attribute-name" }`; `name` is only accepted for attributes |
-| `tool` | allowlisted `tool`, `args`, optional explicit `bindings` |
-
-The trusted `tool` allowlist currently contains `bridge_status` and `ipc_get_backend_state`. Workflow v1 does not permit arbitrary JS or unknown IPC commands.
-
-Locators use `{ "by": "role" | "label" | "testId" | "css", "value": ... }`, optionally constrained by `name`, a nested `scope`, and `entity: { "attribute": "data-id", "value": ... }`. Matching constraints intersect and must identify one target. Legacy `@ref` fallback is not supported in workflow v1. Inputs use synthetic events; they do not claim native OS interaction or business persistence.
-
-Value expressions are scalar literals, `{ "literal": <any JSON> }`, `{ "fromInput": { "key": "input-name" } }`, or `{ "fromStep": { "stepId": "earlier-step", "pointer": "/value" } }`. JSON Pointer paths address earlier outcome `data`, support `~0` and `~1`, and cannot reference future steps. Expression-looking objects in arbitrary business data stay data. An object or array literal must use `literal` explicitly.
-
-Conditions support `element` (visible, hidden, attached, detached, enabled, editable), `valueEquals`, `textContains`, `attributeEquals`, `result`, `all`, and `any`. `result` uses `stepId`, `pointer`, `operator: "eq" | "exists" | "nonEmptyString"`, and `expected` for equality. Composite conditions use a `conditions` array. State observations do not prove action causality or server persistence.
+Clients that speak the WebSocket protocol themselves send:
 
 ```json
-{
-  "schemaVersion": 1,
-  "runKey": "isolated-fixture-edit-1",
-  "inputs": { "title": "Isolated test task" },
-  "steps": [
-    {
-      "id": "title", "op": "fill",
-      "target": { "by": "testId", "value": "task-title" },
-      "value": { "fromInput": { "key": "title" } },
-      "expect": {
-        "kind": "valueEquals",
-        "target": { "by": "testId", "value": "task-title" },
-        "expected": { "fromInput": { "key": "title" } }
-      }
-    },
-    {
-      "id": "read-title", "op": "query",
-      "target": { "by": "testId", "value": "task-title" },
-      "query": { "kind": "value" }
-    }
-  ],
-  "goal": {
-    "kind": "result", "stepId": "read-title", "pointer": "/value", "operator": "eq",
-    "expected": { "fromInput": { "key": "title" } }
-  }
-}
+{ "id": "request-id", "type": "workflow", "operation": "workflow_run", "args": { "spec": {}, "authToken": "..." } }
 ```
 
-Run this only against an isolated fixture with the named field. The example verifies the UI value, not a persisted task.
+`spec` must be a valid spec. An app that supports this has `workflowProtocolVersion: 1` in its `bridge_status`.
 
-## Execution and recovery
+## One run
 
-The shared client crate contains serializable specs, reference resolution, validation and `ExecutionOutcome`. The plugin owns the run registry, dispatch, journal, page context, observations and resource arbiter. Embedded batch dispatch returns typed outcomes directly; MCP formatting occurs at the edge.
+1. **Accept.** The app validates the spec and computes a fingerprint of it with a private key. If the `runKey` is new, the run is written to the journal. If the same spec was sent before, the caller gets the existing run. A different spec with the same key is refused with `run_key_conflict`. `waitMs` is not part of the fingerprint.
+2. **Wait.** One run works at a time, and up to 19 more wait. A click or a key can change anything in the page and in the backend, so a run holds all windows and the backend while it works. It waits for commands that use them. A [quarantine](../skill/references/troubleshooting.md#busy-windows-and-quarantines) stops it at once: the run is `paused` with `resource_busy`. Waiting counts towards `deadlineMs`.
+3. **Prepare a step.** The app fills in values from inputs and earlier steps. It checks that the page was not reloaded since the run's last step in this window. If the step has an `expect`, it starts to observe before it acts.
+4. **Record, then act.** The journal notes the step before anything is sent. If that note cannot be saved, the step is not sent. The page then finds the target, scrolls it into view and acts on it once. While the target is missing, ambiguous, covered or disabled, nothing has been sent, so the app looks again until `locatorTimeoutMs`.
+5. **Check.** If the step has an `expect`, it must become true before the step's time is over. Otherwise the run is `paused` with `postcondition_failed`, and structural evidence from around the target is kept.
+6. **Goal.** After the last step the `goal` is checked. If it does not hold, the run is `failed`. Without a goal, `goalStatus` is `not_requested`.
 
-An outcome separates `execution` (`not_dispatched`, `completed`, `failed`, `outcome_unknown`), `verification` (`not_requested`, `passed`, `failed`, `inconclusive`) and `effect` (`none`, `possible`, `confirmed`). A required expectation must pass before the next step runs. A completed schedule without a goal returns `goalStatus: "not_requested"`. Reports preserve `originalTestVerdict` after reconciliation and retain possible effects after cancellation.
+A step that was sent is never sent again, whether its answer is late, lost or an error.
 
-The journal acknowledges dispatch intent before potentially effectful steps and records sanitized run checkpoints. A keyed fingerprint compares normalized specs without exposing a plain hash of low-entropy input. Private storage is enforced on supported Unix hosts. Workflow storage uses the stable application data namespace. If that namespace or journal cannot be used safely, workflow execution fails closed even if legacy logging falls back to a temporary directory; temporary logs never establish a fresh deduplication identity. Startup recovery loads history and isolates interrupted effects; it does not replay steps or restore sensitive inputs for execution. Records are not silently evicted to make room for new keys. This is bounded history and deduplication, not a transaction log or general exactly-once guarantee.
+## Outcomes
 
-`continue` requires the current revision/checkpoint, the same application instance, an undispatched paused step, and remaining original deadline. `reconcile` only rechecks a supported postcondition; it neither replays the original action nor releases uncertain write isolation based on elapsed time. History after restart is read-only. Missing capabilities and unsupported modes fail explicitly.
+Each step has three separate results:
 
-Legacy tools and workflow share application-owned resource leases. Mutations and focus-sensitive work serialize or return `resource_busy`. Unknown write outcomes retain quarantine, including after client disconnect. Read-only diagnostics remain available. Caller-supplied owner/read-only/idempotency fields cannot bypass arbitration.
+| Field | Values | Question |
+|---|---|---|
+| `execution` | `not_dispatched`, `completed`, `failed`, `outcome_unknown` | Was it sent, and did it answer? |
+| `verification` | `not_requested`, `passed`, `failed`, `inconclusive` | Did the expectation hold? |
+| `effect` | `none`, `possible`, `confirmed` | Can it have changed something? |
 
-Evidence is scoped and bounded. `maxInlineBytes` is 1024–65536 (default 16384). Use `workflow_get` with `include: ["evidence"]` to inspect retained evidence; heed coverage and truncation fields. To read a retained evidence reference independently of the summary budget, pass its `evidenceId`, then follow `evidencePage.nextOffset` with `offset`. The response contains minimal `runId`, `revision`, `status` and `evidencePage: { id, offset, content, nextOffset, totalBytes }`. `content` is a JSON text chunk, and offsets count UTF-8 bytes; use returned offsets rather than splitting Unicode text yourself. `offset` requires `evidenceId`; `nextOffset: null` marks the final chunk. DOM state does not establish absence of backend errors, native event semantics, or business persistence.
+`mayHaveEffects` stays `true` after a cancellation. `originalTestVerdict` stays as it was after a later check, so a failed test never turns into a passed one.
 
-## CLI and migration
+An observation shows the state of the page, not its cause. It does not prove that the backend saved something. The report says so: `correlation: "state_only"`, `businessPersistence: "unobserved"`.
 
-```sh
-tauri-connector workflow capabilities
-tauri-connector workflow run fixture.json --wait-ms 30000
-tauri-connector workflow get <runId> --include evidence
-tauri-connector workflow get <runId> --evidence-id <evidenceRef> --offset 0
-tauri-connector workflow cancel <runId>
-tauri-connector workflow resume <runId> --expected-revision 7 --checkpoint-id <checkpointId> --intent reconcile
-```
+## After an uncertain write
 
-CLI stdout contains the JSON report and run ID. Exit `0` means completed (or successful capabilities lookup), `1` means failure/cancellation or transport/validation error, and `2` means running, paused, interrupted, or unknown. A nonzero exit is not permission to resubmit with a fresh run key.
+If a write was sent and its result is unknown, the app closes everything the run held: other writes, in any window, are refused with `resource_busy`. Reads stay possible. This quarantine ends when the page answers after all, when someone [releases it](../skill/references/troubleshooting.md#busy-windows-and-quarantines), after 60 seconds, or when the app restarts. `resourceIsolation` in the report shows whether it is still active.
 
-Intentional compatibility corrections:
+A step that failed for a known reason causes no quarantine. The windows are free again as soon as a run ends or pauses, also after a failed expectation.
 
-- Wait timeout and failed action verification now fail single tools and batch dependencies while preserving diagnostics.
-- Business JSON containing `error`, `ok: false`, or `found: false` is not generally a tool failure; only known tool contracts decide status.
-- `fill` replaces the specified target's value; `type` appends to that target.
-- `networkidle` returns `unsupported_condition` instead of claiming document completion proves network idleness.
-- Bridge fallback is allowed only before dispatch. Execution errors and lost/late responses never trigger automatic replay.
-- Batch report write failures return the execution report plus `persistenceWarning`; they do not erase completed effects.
-- Batch screenshots default to artifact persistence and compact references. Explicit legacy `save: false` retains inline image data; results without a valid artifact retain evidence rather than silently discarding it.
-- Parallel legacy batches can receive `resource_busy` for conflicting application resources. Lifecycle workflow tools cannot be nested in batches.
-- IPC monitoring reports desired/applied state for the selected window.
+## Continue, reconcile, cancel
 
-P3 capabilities, transition-event assertions, native-input guarantees and automatic business recovery are not implemented. See `workflow-implementation-status.md` for actual validation and platform gaps.
+- **`continue`** goes on with a paused step that was not sent. It needs the current `revision` and `checkpointId`, the same app process, the same page and time left before the original deadline. If the step before has an `expect`, that is checked again first. If it no longer holds, the run pauses again with `precondition_failed`. Finished steps never run twice.
+- **`reconcile`** looks at the `expect` of an uncertain step once more, for one second. The result is in `lateOutcome`. It sends nothing, ends no quarantine and changes no verdict.
+- **`workflow_cancel`** sends no further steps. A step that is already on its way can still finish. Nothing is undone.
+
+## Journal
+
+The journal makes `runKey` reliable across lost answers and restarts. It is in `workflow/` in the [log directory](../README.md#how-it-works) of the app instance:
+
+| File | Content |
+|---|---|
+| `events.jsonl` | One record per state change, with the redacted report |
+| `events.old.jsonl` | The previous history, after the file was full |
+| `fingerprint.key` | The key for the fingerprints. Without it repeated runs cannot be recognised |
+| `owner.lock` | Keeps a second process out |
+
+- Records contain no steps, inputs or query results. They have keyed fingerprints of the spec, the `runKey` and the token.
+- A full journal (64 MiB or 100,000 records) is copied to `events.old.jsonl`, in place of an older copy. The journal then keeps only the newest record of each run, starting with the newest runs, up to half of each limit. Runs that do not fit are only in the copy, and their `runKey`s count as new. The newest record of a run usually has 1.5 to 2.5 KB, so more than the last 10,000 runs stay.
+- Lines that cannot be read, as after a power failure, are moved to `events.damaged-<hash>.jsonl`. The other records stay in use. `workflow_run` reports this, and a full journal, in `warnings`.
+- If the journal cannot be used, workflows fail with `persistence_unavailable`, and the next call tries again. Everything else in the connector keeps working. If the app's data directory cannot be used, the logs go to the system's temporary directory, but the journal never does. If only the state of a running workflow could not be saved, its report has a `persistenceWarning`.
+- The files are private to the user. This is only implemented for macOS and Linux, so workflows do not run on Windows.
+- After a restart, old runs can be read but not continued: an unfinished one is `interrupted` with `app_instance_changed`. The app replays nothing, and old quarantines are not restored.
+- The app keeps up to 1000 runs or 64 MiB in memory. Of older runs only the report is left, and other requests for them fail with `run_expired`.
+- A second running instance of the app has a journal of its own.
+
+This is a bounded history that recognises repeated runs. It is not a transaction log.
+
+## Evidence
+
+A report shortens what is larger than `maxInlineBytes` and marks it in `coverage`. `workflow_get` with an `evidenceId` reads one piece completely, in parts. `offset` and `nextOffset` count UTF-8 bytes: pass `nextOffset` on as it is, and stop at `null`. Failure evidence has tags, roles and states of the elements around the target, but no texts or values.
+
+## Not supported
+
+- Custom JavaScript, other IPC commands, `@eN` refs, parallel steps, loops and branches.
+- Conditions about changes over time, such as "was visible for a moment", and `networkidle`.
+- Native input. Clicks and keys are DOM events.
+- Shadow DOM and frames.
+- Undoing steps, or continuing a run after the app restarted.
+
+What was tested for the first version, 0.15.0, is in [workflow-implementation-status.md](workflow-implementation-status.md).

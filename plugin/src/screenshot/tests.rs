@@ -27,6 +27,35 @@ fn measured_scale_is_used_for_one_two_and_fractional_dpr() {
 }
 
 #[test]
+fn a_zoomed_page_may_be_a_css_pixel_smaller_than_its_image() {
+    // A window of 1120x788 and one of 1001x745 points on a Retina display.
+    for (zoom, css, image) in [
+        (3.0, (373.0, 262.0), (2240, 1576)),
+        (1.75, (572.0, 425.0), (2002, 1490)),
+    ] {
+        let zoomed = Viewport {
+            width_css: css.0,
+            height_css: css.1,
+            device_pixel_ratio: 2.0 * zoom,
+            ..viewport()
+        };
+        let mapped = mapping(&zoomed, image.0, image.1, None, None).unwrap();
+        assert_eq!(mapped.crop_px, [0, 0, image.0, image.1]);
+        // Nor does it cut an element off that fills all of it.
+        let all = RectCss {
+            x: 0.0,
+            y: 0.0,
+            width: f64::from(image.0) / zoomed.device_pixel_ratio,
+            height: f64::from(image.1) / zoomed.device_pixel_ratio,
+        };
+        let mapped = mapping(&zoomed, image.0, image.1, Some(all), None).unwrap();
+        assert!(!mapped.clipped, "{all:?}");
+        // A title bar is still no rounding.
+        assert!(mapping(&zoomed, image.0, image.1 + 56, None, None).is_err());
+    }
+}
+
+#[test]
 fn crop_clips_negative_origin_and_composes_resize() {
     let target = RectCss {
         x: -10.0,
@@ -90,154 +119,6 @@ fn oversized_native_dimensions_are_rejected_before_allocating() {
     assert!(error.starts_with("capture_budget_exceeded: image dimensions 8001x6250"));
 }
 
-#[tokio::test]
-async fn callbacks_are_single_use_and_late_completion_is_dropped() {
-    use std::sync::{Arc, Mutex};
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    let callback = Arc::new(Mutex::new(super::CallbackSlot {
-        sender: Some(sender),
-        _permit: None,
-    }));
-    assert!(super::callback_pending(&callback));
-    super::finish_callback(&callback, Ok(super::RawFrame::Encoded(vec![1])));
-    super::finish_callback(&callback, Ok(super::RawFrame::Encoded(vec![2])));
-    match receiver.await.unwrap().unwrap() {
-        super::RawFrame::Encoded(bytes) => assert_eq!(bytes, [1]),
-        _ => panic!("wrong frame"),
-    }
-    assert!(!super::callback_pending(&callback));
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    let callback = Arc::new(Mutex::new(super::CallbackSlot {
-        sender: Some(sender),
-        _permit: None,
-    }));
-    drop(receiver);
-    assert!(!super::callback_pending(&callback));
-    super::finish_callback(&callback, Ok(super::RawFrame::Encoded(vec![3])));
-    assert!(callback.lock().unwrap().sender.is_none());
-}
-
-#[tokio::test]
-async fn cancelled_native_callback_keeps_its_slot_until_completion() {
-    use std::sync::{Arc, Mutex};
-    let slots = Arc::new(tokio::sync::Semaphore::new(1));
-    let permit = slots.clone().acquire_owned().await.unwrap();
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    let callback = Arc::new(Mutex::new(super::CallbackSlot {
-        sender: Some(sender),
-        _permit: Some(permit),
-    }));
-    drop(receiver);
-    assert!(!super::callback_pending(&callback));
-    assert!(slots.clone().try_acquire_owned().is_err());
-    super::finish_callback(&callback, Ok(super::RawFrame::Encoded(vec![1])));
-    assert!(slots.try_acquire_owned().is_ok());
-}
-
-#[cfg(feature = "capture-codec")]
-fn probe() -> super::Probe {
-    super::Probe {
-        viewport: Viewport {
-            width_css: 4.0,
-            height_css: 4.0,
-            ..viewport()
-        },
-        sensitive_rects: vec![RectCss {
-            x: -1.0,
-            y: 1.0,
-            width: 3.0,
-            height: 2.0,
-        }],
-        uncovered_reasons: vec![],
-        ready: true,
-        document_stamp: 1.0,
-        scroll_x: 0.0,
-        scroll_y: 0.0,
-        document_width: 4.0,
-        document_height: 4.0,
-    }
-}
-
-#[cfg(feature = "capture-codec")]
-fn raw() -> super::RawFrame {
-    super::RawFrame::Bitmap {
-        bytes: [255, 23, 64, 255].repeat(16),
-        width: 4,
-        height: 4,
-        stride: 16,
-        order: super::PixelOrder::Rgba,
-        premultiplied: false,
-        opaque: false,
-    }
-}
-
-#[test]
-#[cfg(feature = "capture-codec")]
-fn masks_are_applied_to_pixels_before_crop_resize_and_encoding() {
-    let (png, _, width, height, _) = super::pixels::protect(
-        raw(),
-        &probe(),
-        Some(RectCss {
-            x: 0.0,
-            y: 1.0,
-            width: 4.0,
-            height: 2.0,
-        }),
-        None,
-    )
-    .unwrap();
-    assert_eq!((width, height), (4, 2));
-    let image = image::load_from_memory(&png).unwrap().to_rgba8();
-    for y in 0..2 {
-        for x in 0..2 {
-            assert_eq!(image.get_pixel(x, y).0, [0, 0, 0, 255]);
-        }
-    }
-    assert_eq!(image.get_pixel(3, 0).0, [255, 23, 64, 255]);
-    let (png, _, _, _, _) = super::pixels::protect(raw(), &probe(), None, Some(2)).unwrap();
-    assert_eq!(image::load_from_memory(&png).unwrap().width(), 2);
-}
-
-#[test]
-#[cfg(feature = "capture-codec")]
-fn required_mask_refuses_unknown_coverage_and_malformed_frames() {
-    let mut p = probe();
-    p.uncovered_reasons.push("shadow_boundary".into());
-    assert!(super::pixels::protect(raw(), &p, None, None).is_err());
-    let mut p = probe();
-    p.viewport.visual_scale = 2.0;
-    assert!(super::pixels::protect(raw(), &p, None, None).is_err());
-    assert!(super::pixels::decode(super::RawFrame::Encoded(vec![1, 2, 3, 4])).is_err());
-    assert!(
-        super::pixels::decode(super::RawFrame::Bitmap {
-            bytes: vec![0; 8],
-            width: 4,
-            height: 4,
-            stride: 16,
-            order: super::PixelOrder::Rgba,
-            premultiplied: false,
-            opaque: false
-        })
-        .is_err()
-    );
-}
-
-#[test]
-#[cfg(feature = "capture-codec")]
-fn native_bgra_premultiplication_and_stride_are_normalized() {
-    let frame = super::RawFrame::Bitmap {
-        bytes: vec![16, 32, 64, 128, 0, 0, 0, 0],
-        width: 1,
-        height: 1,
-        stride: 8,
-        order: super::PixelOrder::Bgra,
-        premultiplied: true,
-        opaque: false,
-    };
-    let image = super::pixels::decode(frame).unwrap();
-    assert_eq!(image.get_pixel(0, 0).0, [128, 64, 32, 128]);
-}
-
 #[test]
 fn pixel_budget_uses_the_specified_sixteen_million_pixel_boundary() {
     assert_eq!(super::budget_width(4000, 4000).unwrap(), 4000);
@@ -294,60 +175,54 @@ fn downscale_report_states_scale_and_original_size() {
     assert_eq!(report["applied"], false);
     assert_eq!(report["scale"], 1.0);
     assert!(super::downscale_warning(&report).is_none());
-    // A caller's smaller maxWidth is not a budget downscale.
-    assert!(super::budget_binds((6016, 3384), None));
-    assert!(!super::budget_binds((6016, 3384), Some(1200)));
-    assert!(super::budget_binds((6016, 3384), Some(6000)));
-    assert!(!super::budget_binds((2600, 1600), None));
 }
 
 #[test]
 #[cfg(feature = "capture-codec")]
 fn maximized_retina_frame_is_masked_then_downscaled_into_the_budget() {
-    let (width, height) = (6016u32, 3384u32);
-    let frame = super::RawFrame::Bitmap {
-        bytes: [255, 23, 64, 255].repeat((width * height) as usize),
-        width,
-        height,
-        stride: width as usize * 4,
-        order: super::PixelOrder::Rgba,
-        premultiplied: false,
-        opaque: true,
+    use super::pixels::{OutputSpec, render};
+    let retina = Viewport {
+        width_css: 3008.0,
+        height_css: 1692.0,
+        ..viewport()
     };
-    let mut probe = probe();
-    probe.viewport.width_css = 3008.0;
-    probe.viewport.height_css = 1692.0;
-    probe.document_width = 3008.0;
-    probe.document_height = 1692.0;
-    probe.sensitive_rects = vec![RectCss {
+    let hidden = RectCss {
         x: 0.0,
         y: 0.0,
         width: 100.0,
         height: 50.0,
-    }];
-    let (png, geometry, out_width, out_height, _) =
-        super::pixels::protect(frame, &probe, None, None).unwrap();
-    assert_eq!((out_width, out_height), (5333, 3000));
-    assert!(u64::from(out_width) * u64::from(out_height) <= 16_000_000);
-    assert!((geometry.css_to_image[0] - 5333.0 / 3008.0).abs() < 1e-9);
-    let image = image::load_from_memory(&png).unwrap().to_rgba8();
+    };
+    let probe = super::Probe::new(retina, vec![hidden]);
+    let shot = |max_width| {
+        let frame = super::RawFrame::Bitmap {
+            bytes: [255, 23, 64, 255].repeat(6016 * 3384).into(),
+            width: 6016,
+            height: 3384,
+            stride: 6016 * 4,
+            order: super::PixelOrder::Rgba,
+            premultiplied: false,
+            opaque: true,
+        };
+        let spec = OutputSpec {
+            max_width,
+            ..Default::default()
+        };
+        render(frame, &probe, &spec).unwrap()
+    };
+    let full = shot(None);
+    assert_eq!((full.width, full.height), (5333, 3000));
+    assert!((full.geometry.css_to_image[0] - 5333.0 / 3008.0).abs() < 1e-9);
+    assert_eq!(full.downscale["reason"], "capture_budget");
+    let image = image::load_from_memory(&full.bytes).unwrap().to_rgba8();
     assert_eq!(image.dimensions(), (5333, 3000));
     // The mask survives the downscale; unmasked pixels keep their colour.
     assert_eq!(image.get_pixel(10, 10).0, [0, 0, 0, 255]);
     assert_eq!(image.get_pixel(176, 87).0, [0, 0, 0, 255]);
     assert_eq!(image.get_pixel(5000, 2900).0, [255, 23, 64, 255]);
-    // A caller's smaller maxWidth still wins.
-    let small = super::RawFrame::Bitmap {
-        bytes: [255, 23, 64, 255].repeat((width * height) as usize),
-        width,
-        height,
-        stride: width as usize * 4,
-        order: super::PixelOrder::Rgba,
-        premultiplied: false,
-        opaque: true,
-    };
-    let (_, _, w, h, _) = super::pixels::protect(small, &probe, None, Some(1200)).unwrap();
-    assert_eq!((w, h), (1200, 675));
+    // A caller's smaller maxWidth still wins, and is no budget downscale.
+    let small = shot(Some(1200));
+    assert_eq!((small.width, small.height), (1200, 675));
+    assert_eq!(small.downscale["applied"], false);
 }
 
 #[test]
@@ -362,67 +237,6 @@ fn stage_timings_use_elapsed_monotonic_time_and_do_not_invent_skipped_durations(
     assert_eq!(skipped["status"], "not_applicable");
     assert!(skipped.get("elapsedNs").is_none());
     assert!(skipped.get("elapsedMs").is_none());
-}
-
-#[test]
-#[cfg(feature = "capture-codec")]
-fn pixel_stages_measure_actual_work_before_safe_output_transcoding() {
-    let started = std::time::Instant::now();
-    let (png, _, _, _, timings) = super::pixels::protect(raw(), &probe(), None, Some(2)).unwrap();
-    let total = started.elapsed().as_nanos();
-    assert_eq!(timings["clock"], "monotonic");
-    let mut measured = 0u128;
-    for stage in ["decode", "mask", "cropResize", "encode"] {
-        assert_eq!(timings[stage]["status"], "measured");
-        let elapsed = timings[stage]["elapsedNs"].as_u64().unwrap();
-        assert!(elapsed > 0, "{stage} must report its real measured work");
-        measured += u128::from(elapsed);
-    }
-    assert!(measured <= total);
-    let (unchanged, skipped) = super::pixels::transcode(png.clone(), "png", 80).unwrap();
-    assert_eq!(unchanged, png);
-    assert_eq!(skipped["status"], "not_applicable");
-    assert!(skipped.get("elapsedNs").is_none());
-    let (webp, conversion) = super::pixels::transcode(png, "webp", 80).unwrap();
-    assert_eq!(
-        image::guess_format(&webp).unwrap(),
-        image::ImageFormat::WebP
-    );
-    assert_eq!(conversion["status"], "measured");
-    for stage in ["decode", "encode"] {
-        assert!(conversion[stage]["elapsedNs"].as_u64().unwrap() > 0);
-    }
-}
-
-#[test]
-fn macos_title_bar_band_is_cropped_from_full_size_content_frames() {
-    // R2-8: tao reported inner == outer (1120x690) while the WKWebView
-    // viewport was 1120x658 below a 32 px title bar.
-    let inset = super::title_bar_inset((1120, 690), (1120, 658));
-    if cfg!(target_os = "macos") {
-        assert_eq!(inset, Some(32));
-        assert_eq!(super::title_bar_inset((2241, 1380), (2240, 1316)), Some(64));
-    } else {
-        assert_eq!(inset, None);
-    }
-    assert_eq!(super::title_bar_inset((1120, 658), (1120, 658)), None);
-    assert_eq!(super::title_bar_inset((1000, 690), (1120, 658)), None);
-    assert_eq!(super::title_bar_inset((1120, 1200), (1120, 658)), None);
-}
-
-#[test]
-fn dom_capture_errors_keep_the_page_capture_code() {
-    assert_eq!(
-        super::dom_capture_error(
-            "execution_failed: capture_backend_unavailable: dom_rendering needs snapdom (requestId: x)"
-        ),
-        "capture_backend_unavailable: dom_rendering needs snapdom (requestId: x)"
-    );
-    assert_eq!(
-        super::dom_capture_error("execution_failed: boom happened"),
-        "execution_failed: boom happened"
-    );
-    assert_eq!(super::dom_capture_error("timeout"), "timeout");
 }
 
 #[test]
@@ -441,56 +255,20 @@ fn webview_snapshot_extent_follows_the_css_viewport() {
     );
     // No safe-area API: full bounds.
     assert_eq!(extent((900.0, 600.0), None, (900.0, 600.0)), (900.0, 600.0));
-    // Neither matches (zoomed page): keep the previous safe-area choice and let
-    // the pixel pipeline's geometry check decide.
+    // A zoomed page counts fewer pixels than its view has points, and only
+    // whole ones: 1120x820 at 1.5 is 746.67x546.67.
     assert_eq!(
         extent((1200.0, 828.0), Some((1200.0, 800.0)), (960.0, 640.0)),
         (1200.0, 800.0)
     );
-}
-
-#[test]
-fn wait_for_rides_out_a_reload_and_reports_the_last_error() {
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap();
-    let calls = std::cell::Cell::new(0);
-    let ok = rt.block_on(super::service::wait_for(
-        std::time::Duration::from_millis(1000),
-        std::time::Duration::from_millis(5),
-        || {
-            calls.set(calls.get() + 1);
-            let n = calls.get();
-            async move {
-                if n < 3 {
-                    Err(format!("reloading {n}"))
-                } else {
-                    Ok(n)
-                }
-            }
-        },
-    ));
-    assert_eq!(ok, Ok(3));
-    let err = rt.block_on(super::service::wait_for::<(), _, _>(
-        std::time::Duration::from_millis(30),
-        std::time::Duration::from_millis(5),
-        || async { Err("runtime gone".to_string()) },
-    ));
-    assert_eq!(err, Err("runtime gone".to_string()));
-}
-
-#[test]
-fn a_hidden_page_names_the_window_and_the_remedy() {
-    let message = super::service::hidden_window_error(Some("hidden")).unwrap();
-    assert!(message.contains("--bring-to-front"));
-    assert!(message.contains("locked"));
-    assert!(super::service::hidden_window_error(Some("visible")).is_none());
-    assert!(super::service::hidden_window_error(None).is_none());
-    assert!(message.contains("windows focus"));
-    let no_frame = super::service::no_frame_error("capture_not_ready: render_frame_timeout");
-    assert!(no_frame.starts_with("capture_not_ready: render_frame_timeout"));
-    assert!(no_frame.contains("windows focus") && no_frame.contains("--bring-to-front"));
+    assert_eq!(
+        extent((1120.0, 820.0), Some((1120.0, 788.0)), (746.0, 525.0)),
+        (1120.0, 788.0)
+    );
+    assert_eq!(
+        extent((1120.0, 820.0), Some((1120.0, 788.0)), (746.0, 546.0)),
+        (1120.0, 820.0)
+    );
 }
 
 #[test]
@@ -504,133 +282,178 @@ fn capture_reports_why_its_source_was_selected() {
     assert!(auto["reason"].as_str().unwrap().contains("CSS viewport"));
     let fell_back = source_selection(S::Auto, &order, S::DomRendering);
     assert!(fell_back["reason"].as_str().unwrap().contains("fallbacks"));
+    let element = [S::DomRendering, S::WebviewNative, S::WindowNative];
+    let drawn = source_selection(S::Auto, &element, S::DomRendering);
+    assert!(
+        drawn["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not show completely")
+    );
     let explicit = source_selection(S::WindowNative, &[S::WindowNative], S::WindowNative);
     assert!(explicit["reason"].as_str().unwrap().contains("explicitly"));
 }
 
-#[test]
-fn legacy_window_fallback_is_cropped_to_the_webview_viewport_or_says_it_is_not() {
-    use super::legacy_viewport_crop as crop;
-    // Inter: protected capture timed out and the xcap fallback returned the
-    // full 3840x2100 window, title bar included. With the page viewport
-    // (3840x2036 device px) the 64 px title band is cut.
-    let inter = crop(
-        (3840, 2100),
-        (3840, 2100),
-        Some((0, 0)),
-        (3840, 2100),
-        Some((3840, 2036)),
-    );
-    if cfg!(target_os = "macos") {
-        assert_eq!(
-            (inter.x, inter.y, inter.width, inter.height),
-            (0, 64, 3840, 2036)
-        );
-        assert_eq!(inter.basis, "css_viewport");
-        assert!(inter.warning((3840, 2100)).is_none());
-        assert_eq!(inter.report((3840, 2100))["cropped"], true);
-    }
-    // An outer frame with a known client offset drops the decorations.
-    let decorated = crop(
-        (1000, 740),
-        (1000, 740),
-        Some((0, 40)),
-        (1000, 700),
-        Some((1000, 700)),
-    );
-    assert_eq!(
-        (
-            decorated.x,
-            decorated.y,
-            decorated.width,
-            decorated.height,
-            decorated.basis
-        ),
-        (0, 40, 1000, 700, "css_viewport")
-    );
-    // Page viewport unreadable (still compiling): client area only, warned.
-    let unread = crop((3840, 2100), (3840, 2100), Some((0, 0)), (3840, 2100), None);
-    assert_eq!(unread.basis, "client_area");
-    assert_eq!(unread.report((3840, 2100))["cropped"], false);
-    // Nothing was cut, so the warning must not claim a crop (Inter: protected
-    // capture timed out mid-load and the full window came back).
-    let warning = unread.warning((3840, 2100)).unwrap();
-    assert_eq!(warning["code"], "viewport_crop_unverified");
-    assert_eq!(warning["cropped"], false);
-    assert!(warning["message"].as_str().unwrap().contains("NOT cropped"));
-    assert!(
-        warning["message"]
-            .as_str()
-            .unwrap()
-            .contains("still loading")
-    );
-    // A real client-area crop that the page could not confirm says so.
-    let client = crop((1000, 740), (1000, 740), Some((0, 40)), (1000, 700), None);
-    assert_eq!(
-        (client.y, client.height, client.basis),
-        (40, 700, "client_area")
-    );
-    let warning = client.warning((1000, 740)).unwrap();
-    assert_eq!(warning["cropped"], true);
-    assert!(warning["message"].as_str().unwrap().contains("client area"));
-    // Unprovable geometry keeps the whole frame and says it is not cropped.
-    let unknown = crop(
-        (3900, 2200),
-        (3840, 2100),
-        Some((0, 0)),
-        (3840, 2100),
-        Some((3840, 2036)),
-    );
-    assert_eq!(
-        (
-            unknown.x,
-            unknown.y,
-            unknown.width,
-            unknown.height,
-            unknown.basis
-        ),
-        (0, 0, 3900, 2200, "uncropped")
-    );
-    assert!(
-        unknown.warning((3900, 2200)).unwrap()["message"]
-            .as_str()
-            .unwrap()
-            .contains("NOT cropped")
-    );
-    // An Overlay title bar whose page fills the window is already the viewport.
-    let overlay = crop(
-        (2400, 1600),
-        (2400, 1600),
-        Some((0, 0)),
-        (2400, 1600),
-        Some((2400, 1600)),
-    );
-    assert_eq!(overlay.basis, "css_viewport");
-    assert_eq!(overlay.report((2400, 1600))["cropped"], false);
+/// The CLI and the MCP servers leave a larger one out.
+#[cfg(feature = "capture-codec")]
+#[tokio::test]
+async fn an_image_for_the_picker_has_to_fit_into_an_answer() {
+    let request = super::CaptureRequest {
+        window_id: "main".into(),
+        context: serde_json::json!({}),
+        source: super::CaptureSource::Auto,
+        target: None,
+        timeout_ms: 20_000,
+        max_width: None,
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let host = super::fake::Fake::default();
+    let image = super::protect(&host, &request, None, deadline).await;
+    let limit = &image.unwrap().metadata["downscale"]["maxBytes"];
+    assert_eq!(*limit, connector_client::inspection::MCP_IMAGE_MAX_BYTES);
 }
 
-/// R2: `viewportCrop` is reported for every source, in one shape.
-#[test]
-fn every_source_reports_viewport_crop_in_one_shape() {
-    let keys = |v: &serde_json::Value| {
-        let mut k: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
-        k.sort();
-        k
+/// A page behind the real bridge and runtime. Frames come from elsewhere.
+#[cfg(feature = "capture-codec")]
+struct Wired {
+    bridge: crate::bridge::Bridge,
+    runtime: crate::runtime::RuntimeManager,
+    target: crate::runtime::RuntimeTarget,
+    frames: super::fake::Fake,
+}
+
+#[cfg(feature = "capture-codec")]
+impl super::page::Host for Wired {
+    async fn page(
+        &self,
+        question: serde_json::Value,
+        limit: std::time::Duration,
+    ) -> Result<serde_json::Value, super::CaptureError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let limit = limit.as_millis() as u64;
+        self.runtime
+            .execute(&self.bridge, &self.target, "geometry", question, limit, &id)
+            .await
+            .map_err(Into::into)
+    }
+
+    fn supports(&self, _source: super::CaptureSource) -> bool {
+        true
+    }
+
+    async fn frame(
+        &self,
+        source: super::CaptureSource,
+        viewport: &Viewport,
+        limit: std::time::Duration,
+    ) -> Result<(super::RawFrame, serde_json::Value), super::CaptureError> {
+        self.frames.frame(source, viewport, limit).await
+    }
+}
+
+/// A capture used to take 12 round trips to the page, and 26 of an element.
+#[cfg(feature = "capture-codec")]
+#[tokio::test]
+async fn a_capture_asks_the_page_twice_whatever_it_shows() {
+    use super::page::Target;
+    use super::pipeline::{Output, Progress, Request, capture};
+    use crate::bridge::{test_page_message, test_queued_bridge};
+    use crate::identity::{ExecutionContext, app_instance_id, bridge_key, window_instance_id};
+    use crate::runtime::{RuntimeManager, RuntimeTarget, manifest};
+    use serde_json::{Value, json};
+    use std::sync::{Arc, Mutex};
+    use tokio::time::{Duration, Instant};
+
+    let (bridge, mut requests) = test_queued_bridge().await;
+    // Other tests navigate `main`.
+    let window = format!("shot-{}", uuid::Uuid::new_v4());
+    let hello = json!({"type": "hello", "windowId": window, "bridgeKey": bridge_key(&window)});
+    test_page_message(&bridge, hello).await;
+    let target = RuntimeTarget {
+        app_id: "app".into(),
+        window_id: window.clone(),
+        window_instance_id: window_instance_id(&window),
+        origin: "http://localhost".into(),
+        url: "http://localhost/".into(),
     };
-    let viewport = super::uncropped_viewport(2800, 1736);
-    assert_eq!(viewport["cropped"], false);
-    assert_eq!(viewport["basis"], "css_viewport");
-    assert_eq!(viewport["rectPx"]["width"], 2800);
-    // Outer frame cropped to the client area, then the title-bar band.
-    let window = super::window_viewport_crop((2800, 1820), (0, 84), (2800, 1736), (2800, 1736));
-    assert_eq!(window["cropped"], true);
-    assert_eq!(window["basis"], "css_viewport");
-    assert_eq!(window["rectPx"]["y"], 84);
-    assert_eq!(window["windowPx"]["height"], 1820);
-    assert_eq!(keys(&viewport), keys(&window));
-    let unverified = super::window_viewport_crop((2800, 1820), (0, 0), (2800, 1820), (2800, 1736));
-    assert_eq!(unverified["basis"], "uncropped");
-    assert_eq!(unverified["cropped"], false);
-    let client = super::window_viewport_crop((2810, 1830), (5, 5), (2800, 1820), (2800, 1736));
-    assert_eq!(client["basis"], "client_area");
+    let context = ExecutionContext {
+        app_id: target.app_id.clone(),
+        app_instance_id: app_instance_id().into(),
+        window_id: window.clone(),
+        window_instance_id: target.window_instance_id.clone(),
+        page_epoch: "page-1".into(),
+        runtime_id: "runtime-1".into(),
+        runtime_version: manifest::RUNTIME_VERSION.into(),
+        semantic_version: manifest::SEMANTIC_VERSION.into(),
+        bundle_hash: manifest::bundle_hash(),
+        origin: target.origin.clone(),
+    };
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (log, transport) = (asked.clone(), bridge.clone());
+    let page = tokio::spawn(async move {
+        while let Some(request) = requests.recv().await {
+            let request: Value = serde_json::from_str(&request).unwrap();
+            let script = request["script"].as_str().unwrap();
+            let commands = ["prepare", "verify"];
+            let command = commands
+                .into_iter()
+                .find(|name| script.contains(&format!(r#"\"cmd\":\"{name}\""#)));
+            let result = match command {
+                Some(command) => {
+                    let mut answer = super::fake::answer(command);
+                    answer["context"] = json!(context);
+                    answer["target"] = json!({"x": 10, "y": 5, "width": 20, "height": 10});
+                    answer["shown"] = answer["target"].clone();
+                    answer["labels"] = json!([["e1", answer["target"]]]);
+                    answer
+                }
+                None => json!({
+                    "available": true, "suspended": false, "pageEpoch": "page-1",
+                    "origin": "http://localhost", "url": "http://localhost/",
+                    "runtime": {"ready": true, "context": context, "runtimeProtocolVersion": 1},
+                }),
+            };
+            log.lock().unwrap().push(command.unwrap_or("probe"));
+            let answer = json!({"id": request["id"], "result": result});
+            test_page_message(&transport, answer).await;
+        }
+    });
+    let host = Wired {
+        bridge,
+        runtime: RuntimeManager::default(),
+        target,
+        frames: Default::default(),
+    };
+
+    for (nth, target) in [
+        Target::Viewport,
+        Target::Selector("a".into()),
+        Target::Locator(json!({"role": "link"})),
+        Target::Ref("e1".into(), Some("id-1".into())),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let until = Instant::now() + Duration::from_secs(20);
+        let request = Request {
+            source: super::CaptureSource::Auto,
+            target,
+            labels: Some(json!([])),
+            output: Output::default(),
+            context: None,
+            window: None,
+            deadline: until,
+            page_deadline: until,
+        };
+        let shot = capture(&host, &request, &mut Progress::default()).await;
+        assert_eq!(shot.unwrap().labels.len(), 1);
+        // The first capture of a page asks for its runtime as well.
+        let expected: &[_] = match nth {
+            0 => &["probe", "prepare", "verify"],
+            _ => &["prepare", "verify"],
+        };
+        assert_eq!(std::mem::take(&mut *asked.lock().unwrap()), expected);
+    }
+    page.abort();
+    crate::identity::window_destroyed(&window);
 }

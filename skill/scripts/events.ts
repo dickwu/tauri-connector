@@ -5,7 +5,7 @@
  *  captured [--pattern regex] [--since ts] [--limit n]  Get captured events
  *  stop                        Stop listening for IPC events
  */
-import { sendAndPrint } from './connector';
+import { sendAndPrint } from './connector.ts';
 
 function getFlag(args: string[], long: string, short: string): string | undefined {
   const idx = args.findIndex(a => a === long || a === short);

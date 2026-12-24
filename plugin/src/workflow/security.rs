@@ -54,6 +54,10 @@ const OUTCOME_METADATA: &[&str] = &[
     "coverage",
 ];
 
+/// Fixed words of the connector. `reason` says why a target is not actionable
+/// or what a condition last ran into.
+const ERROR_METADATA: &[&str] = &["code", "stage", "reason", "retryableBeforeDispatch"];
+
 /// Project an in-memory report. Result values stay useful to callers after
 /// redaction, while metadata remains usable for polling, cancellation and CAS.
 pub(super) fn public_report(report: &Value, secrets: &[String]) -> Value {
@@ -80,6 +84,9 @@ pub(super) fn public_report(report: &Value, secrets: &[String]) -> Value {
                             .collect(),
                     ),
                     "blockedOutcome" => public_outcome(value, secrets),
+                    "goalError" => public_error(value, secrets),
+                    // The connector's own words about its journal.
+                    "warnings" | "persistenceWarning" => value.clone(),
                     "dispatchContext" => dispatch_metadata(value),
                     "events" => Value::Array(
                         value
@@ -165,7 +172,7 @@ pub(super) fn journal_report(report: &Value, _secrets: &[String]) -> Value {
             filtered["coverage"] = coverage_metadata(coverage);
         }
         if let Some(error) = outcome.get("error").filter(|error| error.is_object()) {
-            filtered["error"] = pick(error, &["code", "stage", "retryableBeforeDispatch"]);
+            filtered["error"] = pick(error, ERROR_METADATA);
         }
         projected["blockedOutcome"] = filtered;
     }
@@ -239,18 +246,21 @@ fn public_outcome(outcome: &Value, secrets: &[String]) -> Value {
         projected["data"] = redact_payload(data, secrets);
     }
     if let Some(error) = outcome.get("error") {
-        if error.is_object() {
-            let mut filtered = pick(error, &["code", "stage", "retryableBeforeDispatch"]);
-            if let Some(message) = error.get("message") {
-                filtered["message"] = redact_payload(message, secrets);
-            }
-            projected["error"] = filtered;
-        } else {
-            projected["error"] = Value::Null;
-        }
+        projected["error"] = public_error(error, secrets);
     }
     if let Some(warnings) = outcome.get("warnings") {
         projected["warnings"] = redact_payload(warnings, secrets);
+    }
+    projected
+}
+
+fn public_error(error: &Value, secrets: &[String]) -> Value {
+    if !error.is_object() {
+        return Value::Null;
+    }
+    let mut projected = pick(error, ERROR_METADATA);
+    if let Some(message) = error.get("message") {
+        projected["message"] = redact_payload(message, secrets);
     }
     projected
 }
@@ -379,17 +389,17 @@ mod tests {
         let report = json!({"blockedOutcome":{
             "execution":"failed", "effect":"possible",
             "data":{"password":"unknown password", "pin":1234,"user-secret":"value"},
-            "error":{"code":"execution_failed","stage":"executing","message":"failed: user-secret"}
-        }});
+            "error":{"code":"not_actionable","stage":"executing","reason":"covered","message":"failed: user-secret"}
+        },"goalError":{"code":"condition_timeout","reason":"ambiguous_target","message":"user-secret"}});
         let public = public_report(&report, &["user-secret".into(), "1234".into()]);
         let encoded = public.to_string();
         for secret in ["unknown password", "user-secret", "1234"] {
             assert!(!encoded.contains(secret));
         }
-        assert_eq!(
-            public["blockedOutcome"]["error"]["code"],
-            "execution_failed"
-        );
+        assert_eq!(public["blockedOutcome"]["error"]["code"], "not_actionable");
+        assert_eq!(public["blockedOutcome"]["error"]["reason"], "covered");
+        assert_eq!(public["goalError"]["reason"], "ambiguous_target");
+        assert_eq!(public["goalError"]["message"], "[redacted]");
         assert_eq!(
             redact_payload(&json!({"value":"private", "sensitive":true}), &[]),
             json!({"redacted":true,"reason":"sensitive_source"})

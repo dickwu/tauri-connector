@@ -20,6 +20,25 @@ const occupied=port=>new Promise(resolve=>{const s=net.createConnection({host:'1
 function request(command){return new Promise((resolve,reject)=>{const id=randomUUID();const timer=setTimeout(()=>{pending.delete(id);reject(Error(`fixture RPC deadline: ${command.type}/${command.operation||''}`));},10000);pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,...command}));});}
 async function value(command){const reply=await request(command);if(reply.error)throw Error(JSON.stringify(reply.error));return reply.result;}
 const inspect=(operation,args={})=>value({type:'inspection',operation,args:{...args,authToken:token}});
+const pick=(action,args)=>inspect('webview_select_element',{action,...args});
+// How many cleanups may miss their time. Somebody at the desk can cause one or two,
+// with a key held down or a window over the fixture. Nobody does so in CI.
+const tolerated=process.env.CI?0:2;
+// What a caller does once a picker is over: wait, and cancel again while the
+// page has not confirmed that it is gone. The app keeps the window for a minute at most.
+async function released(picker,cycle,action='cancel') {
+  const pickerId=picker.pickerId,until=Date.now()+70000;let repeated=0,first;
+  while(!(picker.resultComplete&&picker.cleanup.leaseReleased)&&Date.now()<until) {
+    if(picker.cleanup.status==='unconfirmed'){first??=picker.cleanup;repeated++;await delay(250);picker=await pick(action,{pickerId});}
+    else picker=await pick('get',{pickerId,waitMs:1000});
+  }
+  // Only the first one says why: a cleanup that is confirmed after all has no error.
+  if(first)(results.unconfirmed??=[]).push({cycle,action,repeated,first,last:picker.cleanup});
+  assert.equal(picker.resultComplete,true,JSON.stringify(picker));
+  assert.equal(picker.cleanup.leaseReleased,true,JSON.stringify(picker));
+  assert.ok((results.unconfirmed?.length??0)<=tolerated,`cleanups not confirmed in time, ${tolerated} tolerated: ${JSON.stringify(results.unconfirmed)}`);
+  return picker;
+}
 try {
   for(const port of [19555,19556])assert.equal(await occupied(port),false,'refusing occupied fixture port');
   const activateHelper=resolve(output,'native-input');
@@ -49,17 +68,15 @@ try {
   assert.equal(cold.checks.bridge.connected,true);assert.equal(cold.checks.bridge.status,'responsive');
   assert.equal(cold.checks.runtime.status,'not_installed');assert.equal(cold.conclusion,'runtime_not_installed');assert.equal(cold.diagnostics.installAttempts,0);
   results.tests.push({id:'UP-T033',name:'native read-only probe does not install missing runtime',passed:true});
-  let picker=await inspect('webview_select_element',{action:'start',requestKey:randomUUID(),captureScreenshot:false});
+  let picker=await pick('start',{requestKey:randomUUID(),captureScreenshot:false});
   const until=Date.now()+6000;
-  while(['created','installing'].includes(picker.status)&&Date.now()<until)picker=await inspect('webview_select_element',{action:'get',pickerId:picker.pickerId,waitMs:1000});
+  while(['created','installing'].includes(picker.status)&&Date.now()<until)picker=await pick('get',{pickerId:picker.pickerId,waitMs:1000});
   assert.equal(picker.status,'awaiting_selection',JSON.stringify(picker));
   const health=await inspect('runtime_health',{windowId:'main'});
   assert.equal(health.checks.runtime.status,'responsive');assert.ok(health.context.runtimeId);assert.ok(health.context.pageEpoch);assert.ok(health.context.windowInstanceId);assert.equal(health.diagnostics.installSuccesses,1);
   results.context=health.context;results.diagnostics=health.diagnostics;
   results.tests.push({id:'UP-T009',name:'native cold runtime handshake confirms complete context',passed:true});
-  picker=await inspect('webview_select_element',{action:'cancel',pickerId:picker.pickerId});
-  const cleanupDeadline=Date.now()+5000;
-  while(!picker.resultComplete&&Date.now()<cleanupDeadline)picker=await inspect('webview_select_element',{action:'get',pickerId:picker.pickerId,waitMs:1000});
+  picker=await released(await pick('cancel',{pickerId:picker.pickerId}),'first');
   assert.equal(picker.status,'cancelled');assert.equal(picker.cleanup.status,'confirmed');
   results.tests.push({id:'UP-PK029',name:'native explicit cancel confirms guard cleanup',passed:true});
   if(process.env.CONNECTOR_NATIVE_PICKER_CYCLES==='100') {
@@ -67,24 +84,20 @@ try {
     const baseline=await script();assert.equal(baseline.owned,0);assert.equal(baseline.guard.active,false);
     for(let cycle=0;cycle<100;cycle++) {
       results.cycle=cycle;
-      let current=await inspect('webview_select_element',{action:'start',requestKey:randomUUID(),captureScreenshot:false});
-      const until=Date.now()+5000;while(['created','installing'].includes(current.status)&&Date.now()<until)current=await inspect('webview_select_element',{action:'get',pickerId:current.pickerId,waitMs:1000});
+      let current=await pick('start',{requestKey:randomUUID(),captureScreenshot:false});
+      const until=Date.now()+5000;while(['created','installing'].includes(current.status)&&Date.now()<until)current=await pick('get',{pickerId:current.pickerId,waitMs:1000});
       assert.equal(current.status,'awaiting_selection');assert.equal(current.context.runtimeId,health.context.runtimeId);
-      current=await inspect('webview_select_element',{action:'cancel',pickerId:current.pickerId});
-      const cleanupUntil=Date.now()+5000;while(!current.resultComplete&&Date.now()<cleanupUntil)current=await inspect('webview_select_element',{action:'get',pickerId:current.pickerId,waitMs:1000});
+      current=await released(await pick('cancel',{pickerId:current.pickerId}),cycle);
       assert.equal(current.status,'cancelled');
       if(current.cleanup.status!=='confirmed')results.cleanupFailure={cycle,picker:current,health:await inspect('runtime_health',{windowId:'main'})};
-      assert.equal(current.cleanup.status,'confirmed');assert.equal(current.cleanup.leaseReleased,true);
+      assert.equal(current.cleanup.status,'confirmed');
       let bridge=await value({type:'bridge_status'});const idleUntil=Date.now()+1000;while(bridge.pending!==0&&Date.now()<idleUntil){await delay(10);bridge=await value({type:'bridge_status'});}assert.equal(bridge.pending,0);
       assert.deepEqual(await script(),baseline);
     }
     const end=await inspect('runtime_health',{windowId:'main'});assert.equal(end.diagnostics.installSuccesses,1);assert.equal(end.diagnostics.activeObservers,0);
     results.tests.push({id:'UP-PK029',name:'100 native WebView start/cancel cycles release DOM, guard, leases and bridge waiters',passed:true,cycles:100});
-    let expired=await inspect('webview_select_element',{action:'start',requestKey:randomUUID(),captureScreenshot:false,timeoutMs:5000});
-    const expiryUntil=Date.now()+8000;
-    while(!expired.resultComplete&&Date.now()<expiryUntil)expired=await inspect('webview_select_element',{action:'get',pickerId:expired.pickerId,waitMs:1000});
-    assert.equal(expired.status,'expired');assert.equal(expired.resultComplete,true);
-    assert.equal(expired.cleanup.status,'confirmed');assert.equal(expired.cleanup.leaseReleased,true);
+    const expired=await released(await pick('start',{requestKey:randomUUID(),captureScreenshot:false,timeoutMs:5000}),'expiry','get');
+    assert.equal(expired.status,'expired');assert.equal(expired.cleanup.status,'confirmed');
     assert.deepEqual(await script(),baseline);
     results.tests.push({id:'UP-PK029',name:'Native deadline expiry restores the same DOM and guard baseline without client cancel',passed:true,timeoutMs:5000});
   }

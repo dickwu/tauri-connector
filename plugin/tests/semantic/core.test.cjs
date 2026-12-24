@@ -1,15 +1,22 @@
-// Executes shipped semantic, workflow, legacy locator and snapshot source in Chromium.
+// Executes shipped semantic, workflow, legacy locator and page script source in a browser:
+// Chromium, or the one CONNECTOR_TEST_BROWSER names.
 // Browser evidence only; this is not a native WebView test.
 const {readFile} = require('node:fs/promises');
-const {chromium} = require('playwright');
+const playwright = require('playwright');
 const {createServer} = require('node:http');
 const {join} = require('node:path');
-async function corpus() {
+const {pageScript, stubHost} = require('./page-script.cjs');
+const snapshotCases = require('./snapshot-cases.cjs');
+const bridgeCases = require('./bridge-cases.cjs');
+const bundleReact = require('../workflow/react-fixture.cjs');
+const engine = process.env.CONNECTOR_TEST_BROWSER || 'chromium';
+if (!['chromium', 'webkit'].includes(engine)) throw new Error(`CONNECTOR_TEST_BROWSER must be chromium or webkit, not ${engine}`);
+async function corpus(snapshotCases) {
   const sem = window.__CONNECTOR_SEMANTIC__;
   const results = [];
-  const eq = (a,b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${JSON.stringify(a)} != ${JSON.stringify(b)}`); };
+  const eq = (a,b,m='') => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${m} ${JSON.stringify(a)} != ${JSON.stringify(b)}`); };
   const ok = (x,m='assertion failed') => { if (!x) throw new Error(m); };
-  const test = async (name,fn) => { try { document.body.innerHTML = ''; await fn(); results.push({name,passed:true}); } catch(e) { results.push({name,passed:false,error:e.stack}); } };
+  const test = async (name,fn) => { try { document.body.innerHTML = ''; await fn(); results.push({name,passed:true}); } catch(e) { results.push({name,passed:false,error:`${e.message}\n${e.stack}`}); } };
   const fixture = html => {document.body.innerHTML=html; return document.body.firstElementChild;};
   const error = (fn, code) => {try {fn(); throw new Error('did not reject');} catch(e) {eq(e.code,code);} };
   await test('UP-T037 UP-T038 ordered IDREF, hidden references, missing IDs and label precedence', () => {
@@ -69,6 +76,56 @@ async function corpus() {
     fixture('<div>'+Array.from({length:100},(_,i)=>`<button>B${i}</button>`).join('')+'</div>');
     error(()=>sem.resolveCandidates({by:'role',value:'button'},document,{maxNodes:20}),'semantic_budget_exceeded');
   });
+  await test('lookups work on a page with thousands of elements and stop early when asked to', () => {
+    fixture('<main>'+Array.from({length:5200},(_,i)=>`<section><div><span>Row ${i}</span></div><button>Open ${i}</button></section>`).join('')+'</main>');
+    const find=(options,name)=>sem.resolveCandidates({by:'role',value:'button',name},document,options).map(el=>el.textContent);
+    eq(find({},'Open 5199'),['Open 5199']); eq(find().length,5200);
+    eq(find({limit:1}),['Open 0','Open 1']); eq(find({limit:1},'Open 7'),['Open 7']);
+    eq(find({limit:1,maxNodes:50}).length,2); error(()=>find({maxNodes:50}),'semantic_budget_exceeded');
+  });
+  await test('a lookup gives up when its time is over, whatever the caller allows', () => {
+    fixture('<main>'+'<button>Open</button>'.repeat(3000)+'</main>');
+    // A second goes by between two looks at the clock.
+    let looks=0; performance.now=()=>++looks*1000;
+    try {error(()=>sem.resolveCandidates({by:'role',value:'button'},document,{timeoutMs:600000}),'semantic_budget_exceeded');}
+    finally {delete performance.now;}
+    ok(looks<10,`${looks} seconds instead of 5`);
+  });
+  await test('a lookup finds every element with the role, label, test id or entity', () => {
+    customElements.define('x-field',class extends HTMLElement {
+      static formAssociated=true;
+      internals=this.attachInternals();
+      get labels() {return this.internals.labels;}
+    });
+    fixture('<header>a</header><nav>b</nav><main><header>c</header><footer>d</footer><article>e</article><section aria-labelledby="h1">f</section><section>g</section></main><aside>h</aside><footer>i</footer>'
+      +[1,2,3,4,5,6].map(n=>`<h${n} id="h${n}">H${n}</h${n}>`).join('')
+      +'<form aria-label="Named"><fieldset><legend>Legend</legend><details open><summary>Summary</summary></details></fieldset></form><form title="Titled">j</form><form>k</form><search>l</search><hr><dialog open>m</dialog>'
+      +'<ul><li>n</li></ul><ol><li>o</li></ol><table><caption>p</caption><thead><tr><th scope="row">q</th><th scope="rowgroup">r</th><th>s</th></tr></thead><tbody><tr><td>t</td></tr></tbody><tfoot><tr><td>u</td></tr></tfoot></table>'
+      +'<a href="#">v</a><a>w</a><img alt="x"><img alt=""><img><figure>y</figure><button>z</button><svg width="9" height="9"><a href="#"><text>link</text></a></svg>'
+      +'button checkbox color date datetime-local email file hidden image month number password radio range reset search submit tel text time url week nonsense'.split(' ').map(type=>`<label>Shared <input type="${type}"></label>`).join('')
+      +'<label for="area">Shared</label><textarea id="area"></textarea><label>Choice <select><optgroup label="group"><option>1</option></optgroup></select></label><select multiple><option>2</option></select><select size="3"><option>3</option></select>'
+      +'<label>Shared <progress></progress></label><label>Shared <meter></meter></label><label>Shared <output>4</output></label><label for="custom">Shared</label><x-field id="custom">5</x-field>'
+      +'<div role="nonsense switch" aria-label="Shared">6</div><div role="tablist"><div role="tab" aria-labelledby="h2">7</div></div><button role="none">8</button><div role="none">9</div><i role="button">10</i>'
+      +'<div hidden><button aria-label="Shared">11</button></div><div aria-hidden="true"><h1>12</h1></div>'
+      +'<p data-testid="a&quot;b\\ c\n]" data-id="1&quot;\\\n">13</p><p data-testid="a" data-id="1" x:id="1">14</p>');
+    const all=[...document.querySelectorAll('*')],exposed=all.filter(el=>sem.isAccessibilityExposed(el));
+    const same=(locator,expected)=>{const found=sem.resolveCandidates(locator);ok(expected.length>0&&found.length===expected.length&&found.every((el,i)=>el===expected[i]),`${JSON.stringify(locator)} found ${found.length} instead of ${expected.length}`);};
+    // The 38 roles that tags have by themselves, and switch, tablist, tab and none.
+    const roles=[...new Set(exposed.map(sem.getRole).filter(Boolean))]; eq(roles.length,42,roles.join());
+    for(const role of roles)same({by:'role',value:role},exposed.filter(el=>sem.getRole(el)===role));
+    const labels=[...new Set(exposed.flatMap(sem.getLabelTexts))]; ok(labels.includes('Shared')&&labels.includes('H1'),labels.join());
+    for(const label of labels)same({by:'label',value:label},exposed.filter(el=>sem.getLabelTexts(el).includes(label)));
+    ok(sem.resolveCandidates({by:'label',value:'Shared'}).includes(document.querySelector('x-field')),'a custom form control is missing');
+    for(const el of document.querySelectorAll('[data-testid]'))same({by:'testId',value:el.dataset.testid},[el]);
+    for(const [attribute,value] of [['data-id','1"\\\n'],['data-id','1'],['DATA-ID','1'],['x:id','1']])same({by:'css',value:'p',entity:{attribute,value}},all.filter(el=>el.getAttribute(attribute)===value));
+  });
+  await test('a name too long to read in full does not end a lookup for another', () => {
+    const long='word '.repeat(20000);
+    fixture(`<button>${long}</button><button>Save</button>`);
+    eq(sem.resolveCandidates({by:'role',value:'button',name:'Save'}).length,1);
+    // Nobody can tell whether this is the one.
+    error(()=>sem.resolveCandidates({by:'role',value:'button',name:long}),'semantic_budget_exceeded');
+  });
   await test('UP-PK024 verified candidates handle CSS specials and current entity identity', () => {
     const el=fixture('<button id="a:b &quot;[]" data-testid="save&quot;]" data-id="one">Save</button>');
     const candidates=sem.locatorCandidates(el); ok(candidates.length>0); for(const c of candidates) {ok(c.verified); const found=sem.resolveCandidates(c.locator); eq(found.length,1); ok(found[0]===el); eq(c.semanticVersion,sem.version);}
@@ -103,6 +160,8 @@ async function corpus() {
   await test('UP-T046 modern refs reject reused entity, replaced node, page and semantic changes', () => {
     let el=fixture('<button data-id="one">Save</button>');
     const stamped=sem.rememberRef(el);ok(sem.resolveRef(stamped.identity,stamped)===el);
+    // Snapshot refs leave these two out, and clients then send null.
+    ok(sem.resolveRef(stamped.identity,{semanticVersion:null,pageEpoch:null})===el);
     el.setAttribute('data-id','two');eq(sem.resolveRef(stamped.identity,stamped),null);
     const next=sem.rememberRef(el);el.outerHTML='<button data-id="two">Save</button>';eq(sem.resolveRef(next.identity,next),null);
     el=document.querySelector('button');const current=sem.rememberRef(el);eq(sem.resolveRef(current.identity,{...current,pageEpoch:'stale'}),null);eq(sem.resolveRef(current.identity,{...current,semanticVersion:'stale'}),null);
@@ -115,7 +174,7 @@ async function corpus() {
   });
   await test('text locator picks the deepest match and normalises NBSP', () => {
     fixture('<main><div class="card"><span id="label">Save&nbsp;draft</span></div><p hidden>Save draft</p></main>');
-    const t=window.__connectorText; eq(t.find('Save draft').id,'label'); eq(t.find('Save  draft').id,'label'); eq(t.find('missing'),null);
+    const pick=text=>window.__connectorText.pick(text,'text').el; eq(pick('Save draft').id,'label'); eq(pick('Save  draft').id,'label'); eq(pick('missing'),null);
   });
   await test('wait text sees NBSP, hidden-from-innerText text, input values and same-origin iframes', async () => {
     fixture('<div>Total:&nbsp;42</div><input id="q"><iframe id="f"></iframe><div style="visibility:hidden">Offscreen copy</div>');
@@ -124,15 +183,15 @@ async function corpus() {
     const frame=document.querySelector('#f'); frame.contentDocument.body.innerHTML='<p>Inside frame</p>'; ok(t.has('Inside frame'),'iframe');
     fixture('<script>var secret = "Script body";</script>'); ok(!t.has('Script body'),'script text ignored');
   });
-  await test('click dispatches the full pointer sequence at the hit element and reports cover', () => {
+  await test('click dispatches the full pointer sequence at the hit element and reports cover', async () => {
     fixture('<div id="menu" style="width:100px;height:40px"><span id="inner" style="display:block;height:100%">Open</span></div>');
     const seen=[]; for (const type of ['pointerdown','mousedown','pointerup','mouseup','click']) document.querySelector('#menu').addEventListener(type,e=>seen.push(type+':'+e.target.id));
-    const r=window.__connectorClick(document.querySelector('#menu'));
+    const r=await window.__connectorClick(document.querySelector('#menu'));
     eq(seen,['pointerdown:inner','mousedown:inner','pointerup:inner','mouseup:inner','click:inner']); eq(r.mismatch,false); eq(r.dispatched,true);
     fixture('<button id="under" style="position:absolute;left:0;top:0;width:100px;height:40px">Under</button><div id="cover" style="position:absolute;left:0;top:0;width:200px;height:200px"></div>');
     let clicked=0; document.querySelector('#under').addEventListener('click',()=>clicked++);
-    const covered=window.__connectorClick(document.querySelector('#under')); eq(covered.mismatch,true); eq(covered.hit.id,'cover'); eq(clicked,1);
-    fixture('<button id="off" disabled>Off</button>'); const off=window.__connectorClick(document.querySelector('#off')); eq(off.code,'not_actionable'); eq(off.dispatched,false);
+    const covered=await window.__connectorClick(document.querySelector('#under')); eq(covered.mismatch,true); eq(covered.hit.id,'cover'); eq(clicked,1);
+    fixture('<button id="off" disabled>Off</button>'); const off=await window.__connectorClick(document.querySelector('#off')); eq(off.code,'not_actionable'); eq(off.dispatched,false);
   });
   await test('oversized wrappers split recursively instead of spilling the whole page', () => {
     fixture('<div id="app"><div class="shell"><nav>'+Array.from({length:4},(_,i)=>`<button class="nav-${i}">Nav ${i}</button>`).join('')+'</nav><main>'+Array.from({length:60},(_,i)=>`<button class="item-${i}">Item number ${i}</button>`).join('')+'</main></div></div>');
@@ -154,7 +213,7 @@ async function corpus() {
   await test('large containers are not redacted when the descendant budget runs out', () => {
     fixture('<section aria-label="Workspace" id="ws">'+'<span>x</span>'.repeat(1500)+'<input type="password"></section><button id="big">'+'<span>y</span>'.repeat(1500)+'</button>');
     ok(!sem.isSensitive(document.querySelector('#ws')),'container redacted on budget');
-    ok(sem.isSensitive(document.querySelector('#big')),'name-from-content roles must stay fail-closed');
+    ok(!sem.isSensitive(document.querySelector('#big')),'a button without a secret redacted because it is large');
     fixture('<form aria-label="Sign in" id="s"><input type="password"></form><button id="b"><span data-sensitive="true">x</span></button><section aria-labelledby="l" id="r"></section><div id="l"><input type="password"></div>');
     ok(!sem.isSensitive(document.querySelector('#s')),'form named by aria-label redacted because of a password field');
     ok(!sem.isSensitive(document.body),'body redacted because of a password field');
@@ -178,7 +237,8 @@ async function corpus() {
     eq(covered.code,'not_actionable'); eq(covered.reason,'covered'); ok(/covered/.test(covered.error));
   });
   await test('R2-3 R2-9 press edits a textarea and carries legacy key codes', async () => {
-    const ta=fixture('<textarea id="t"></textarea>'); ta.focus(); document.execCommand('insertText',false,'abc');
+    // Not typed: WebKit takes back typing and deleting in one step.
+    const ta=fixture('<textarea id="t">abc</textarea>'); ta.focus(); ta.setSelectionRange(3,3);
     let esc=null; ta.addEventListener('keydown',e=>{if(e.key==='Escape')esc=[e.keyCode,e.which,e.code];});
     const press=key=>window.__connectorInput(document.activeElement,{action:'press',key});
     eq((await press('Backspace')).defaultAction,'delete'); eq(ta.value,'ab');
@@ -189,7 +249,7 @@ async function corpus() {
   await test('R2-7 pointer drags hold the primary button from down to up', async () => {
     fixture('<div id="src" style="position:absolute;left:0;top:0;width:40px;height:40px"></div><div id="dst" style="position:absolute;left:200px;top:0;width:40px;height:40px"></div>');
     const seen=[]; for (const type of ['pointerdown','mousedown','pointermove','mousemove','pointerup','mouseup']) document.addEventListener(type,e=>seen.push([type,e.buttons,e.which,e.pointerType||null]),true);
-    const r=await window.__connectorDrag(document.querySelector('#src'),220,20,{steps:2,durationMs:0,dragStrategy:'pointer'});
+    const r=await window.__connectorDrag(document.querySelector('#src'),220,20,{steps:2,durationMs:0,dragStrategy:'pointer'},window.__connectorClick);
     eq(r.strategy,'pointer'); eq(r.targetTag,'div');
     const by=t=>seen.filter(e=>e[0]===t);
     eq(by('pointerdown')[0].slice(1),[1,1,'mouse']); eq(by('mousedown')[0].slice(1,3),[1,1]);
@@ -197,26 +257,37 @@ async function corpus() {
     ok(by('mousemove').every(e=>e[1]===1 && e[2]===1),'mousemove without buttons');
     eq(by('pointerup')[0][1],0); eq(by('mouseup')[0].slice(1,3),[0,1]);
   });
-  return {tests:results.length,failures:results.filter(x=>!x.passed).length,evidenceKind:'browser_chromium',results};
+  await snapshotCases({test, eq, ok, fixture});
+  return results;
 }
 (async()=>{
-  const semantic=await readFile(join(__dirname,'../../src/semantic/core.js'),'utf8');
-  const locator=await readFile(join(__dirname,'../../js/locator.js'),'utf8');
-  const bridge=await readFile(join(__dirname,'../../src/bridge.rs'),'utf8');
-  const handlers=await readFile(join(__dirname,'../../src/handlers.rs'),'utf8');
-  const textJs=await readFile(join(__dirname,'../../js/text.js'),'utf8');
-  const clickJs=await readFile(join(__dirname,'../../js/click.js'),'utf8');
-  const inputJs=await readFile(join(__dirname,'../../js/input.js'),'utf8');
-  const dragJs=await readFile(join(__dirname,'../../js/drag.js'),'utf8');
-  const waitState=handlers.split('const __connectorElementState = ')[1].split('            }};')[0].replaceAll('{{','{').replaceAll('}}','}')+'}';
-  const snapshot=bridge.split('// === Unified Snapshot Engine ===')[1].split('// === Auto-push DOM via Tauri IPC')[0].replaceAll('{{','{').replaceAll('}}','}').replace('{semantic_source}',semantic);
-  const server=createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><html><body></body></html>');});
+  const shipped=file=>readFile(join(__dirname,'../..',file),'utf8');
+  const helpers={
+    __semanticLocate:await shipped('js/locator.js'),
+    __semanticWaitState:await shipped('js/element-state.js'),
+    __connectorText:await shipped('js/text.js'),
+    __connectorClick:await shipped('js/click.js'),
+    __connectorInput:await shipped('js/input.js'),
+    __connectorDrag:await shipped('js/drag.js'),
+  };
+  const server=createServer((req,res)=>{
+    // Not with page.route: while Playwright intercepts, WebKit now and then loses the timeout of a request.
+    if(req.url==='/slow')return; // Nobody answers.
+    if(req.url==='/broken'){req.socket.destroy();return;}
+    res.statusCode=req.url==='/missing'?404:200;res.setHeader('Content-Type','text/html');res.end('<!doctype html><html><body></body></html>');
+  });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  const url=`http://127.0.0.1:${server.address().port}`;
   let browser;
   try {
-    browser=await chromium.launch({headless:true});const page=await browser.newPage();
-    await page.goto(`http://127.0.0.1:${server.address().port}`);
-    const result=await page.evaluate(`(async()=>{${semantic};${snapshot};window.__semanticLocate=${locator};window.__semanticWaitState=${waitState};window.__connectorText=${textJs};window.__connectorClick=${clickJs};window.__connectorInput=${inputJs};window.__connectorDrag=${dragJs};return (${corpus.toString()})();})()`);
-    console.log(JSON.stringify({...result,browser:browser.version()},null,2));if(result.failures)process.exitCode=1;
+    browser=await playwright[engine].launch({headless:true});const page=await browser.newPage();
+    await page.addInitScript(stubHost);
+    await page.goto(url);
+    await page.evaluate(pageScript());
+    for(const [name,script] of Object.entries(helpers))await page.evaluate(`window.${name}=${script}`);
+    await page.addScriptTag({content:bundleReact(join(__dirname,'../../..'))});
+    const results=[...await page.evaluate(`(${corpus})(${snapshotCases})`),...await bridgeCases(browser,url)];
+    const failures=results.filter(x=>!x.passed).length;
+    console.log(JSON.stringify({tests:results.length,failures,results,evidenceKind:`browser_${engine}`,browser:browser.version()},null,2));if(failures)process.exitCode=1;
   } finally {await browser?.close();await new Promise(r=>server.close(r));}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -13,17 +13,19 @@ use connector_client::outcome::{
 };
 use connector_client::workflow::{WorkflowSpec, resolve_condition, resolve_step};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Notify, OnceCell, Semaphore};
+use tokio::sync::{Mutex, Notify, Semaphore};
 
 use super::{
-    journal::{Journal, JournalRecord},
-    resources::ResourceArbiter,
+    journal::{Journal, JournalRecord, Lookup},
+    resources::{LeaseRequest, ResourceArbiter},
 };
 use crate::{
-    bridge::{Bridge, BridgeError},
+    bridge::Bridge,
+    protocol::{Response, ResponsePayload},
     state::PluginState,
 };
 
+/// Runs kept in memory. The journal has the reports of older ones.
 const MAX_RUNS: usize = 1000;
 const MIN_TOKEN_BYTES: usize = 32;
 
@@ -43,8 +45,16 @@ fn valid_token(token: Option<String>, source: &str) -> Option<String> {
     }
 }
 const MAX_LIVE_RUNS: usize = 20;
+/// How long the page may still take to answer once a write's step ran out of
+/// time. Its answer is worth more than an unknown outcome.
+const ANSWER_GRACE: Duration = Duration::from_millis(500);
+/// How much longer to wait for a backend that keeps no time of its own. The
+/// bridge does, and only after its own timeout can a late answer still lift a
+/// quarantine.
+const BACKEND_MARGIN: Duration = Duration::from_secs(1);
 
-type BackendFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, WorkflowError>> + Send + 'a>>;
+type BackendFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Value, Box<ExecutionOutcome>>> + Send + 'a>>;
 
 trait Backend: Send + Sync {
     fn call<'a>(
@@ -63,6 +73,16 @@ struct AppBackend {
     principal: String,
 }
 
+impl AppBackend {
+    fn authorized(&self) -> Result<(), Box<ExecutionOutcome>> {
+        self.state
+            .workflow
+            .authorize(&json!({"authToken":self.principal}))
+            .map(|_| ())
+            .map_err(|_| refused("unauthorized", "Workflow authorization was revoked"))
+    }
+}
+
 impl Backend for AppBackend {
     fn call<'a>(
         &'a self,
@@ -72,84 +92,26 @@ impl Backend for AppBackend {
         request_id: String,
     ) -> BackendFuture<'a> {
         Box::pin(async move {
-            self.state
-                .workflow
-                .authorize(&json!({"authToken":self.principal}))
-                .map_err(|_| {
-                    WorkflowError::new(
-                        "unauthorized",
-                        "preparing",
-                        "Workflow authorization was revoked",
-                    )
-                })?;
+            self.authorized()?;
             if request["cmd"] == "tool" {
                 let name = request["tool"].as_str().unwrap_or_default();
-                if !allowed_tool(name) {
-                    return Err(WorkflowError::new(
-                        "unauthorized",
-                        "preparing",
-                        "Tool is not in the host workflow allowlist",
-                    ));
-                }
-                let response = crate::mcp_tools::dispatch_raw(
-                    name,
-                    &request["args"],
-                    &self.bridge,
-                    self.app.as_ref(),
-                    &self.state,
-                )
-                .await;
-                return match response.payload {
-                    crate::protocol::ResponsePayload::Success { result } => {
-                        Ok(json!({"ok":true,"dispatched":false,"data":result}))
+                // Neither takes a lease: the run holds one.
+                let response = match name {
+                    "bridge_status" => Response::success("mcp".into(), self.bridge.status().await),
+                    "ipc_get_backend_state" => {
+                        crate::handlers::backend_state("mcp", self.app.as_ref()).await
                     }
-                    crate::protocol::ResponsePayload::Error { .. } => Err(WorkflowError::new(
-                        "execution_failed",
-                        "executing",
-                        "Allowed diagnostic tool failed",
-                    )),
+                    _ => {
+                        return Err(refused(
+                            "unauthorized",
+                            "Tool is not in the host workflow allowlist",
+                        ));
+                    }
                 };
-            }
-            if let Some(app) = &self.app {
-                use tauri::Manager;
-                let webview = app.get_webview_window(window).ok_or_else(|| {
-                    WorkflowError::new(
-                        "target_changed",
-                        "preparing",
-                        "Target window is unavailable",
-                    )
-                })?;
-                let current = crate::webview_url::current(&webview).map_err(|_| {
-                    WorkflowError::new(
-                        "unauthorized",
-                        "preparing",
-                        "Cannot validate the current WebView origin",
-                    )
-                })?;
-                let config = app.config();
-                let bundled = (current.scheme() == "tauri"
-                    && current.host_str() == Some("localhost"))
-                    || (matches!(current.scheme(), "http" | "https")
-                        && current.host_str() == Some("tauri.localhost"));
-                let development = config
-                    .build
-                    .dev_url
-                    .as_ref()
-                    .is_some_and(|url| url.origin() == current.origin());
-                let configured = config.app.windows.iter().any(|window| match &window.url {
-                    tauri::WebviewUrl::External(url) => url.origin() == current.origin(),
-                    tauri::WebviewUrl::CustomProtocol(url) => {
-                        url.scheme() == current.scheme() && url.host_str() == current.host_str()
-                    }
-                    _ => false,
-                });
-                if !bundled && !development && !configured {
-                    return Err(WorkflowError::new(
-                        "unauthorized",
-                        "preparing",
-                        "Current origin is outside the host configuration",
-                    ));
+                if let ResponsePayload::Success { result } = response.payload {
+                    return Ok(json!({"ok":true,"dispatched":false,"data":result}));
                 }
+                return Err(Box::new(response.into_outcome(name)));
             }
             // Poll cadence belongs to the host condition loop. It is not a
             // page identity field and must not enter the runtime handshake.
@@ -164,30 +126,18 @@ impl Backend for AppBackend {
                     request,
                     timeout_ms,
                     &request_id,
-                    &|| {
-                        self.state
-                            .workflow
-                            .authorize(&json!({"authToken":self.principal}))
-                            .is_ok()
-                    },
+                    &|| self.authorized().is_ok(),
                 )
                 .await
-                .map_err(|error| match error {
-                    BridgeError::NotDispatched { .. } => WorkflowError::new(
-                        "target_not_found",
-                        "preparing",
-                        "WebView request was not dispatched",
-                    ),
-                    BridgeError::ExecutionFailed { .. } => WorkflowError::new(
-                        "execution_failed",
-                        "executing",
-                        "WebView execution failed",
-                    ),
-                    BridgeError::DispatchedOutcomeUnknown { .. } => WorkflowError::new(
-                        "outcome_unknown",
-                        "executing",
-                        "WebView result is unknown; do not replay the operation",
-                    ),
+                .map_err(|error| {
+                    let outcome = Box::new(crate::handlers::bridge_error_outcome(error));
+                    match self.authorized() {
+                        // The bridge has no code for a credential it refused.
+                        Err(revoked) if outcome.execution == ExecutionStatus::NotDispatched => {
+                            revoked
+                        }
+                        _ => outcome,
+                    }
                 })
         })
     }
@@ -198,6 +148,7 @@ fn allowed_tool(name: &str) -> bool {
 }
 
 struct Run {
+    /// `None` for a run read back from the journal, which can only be read.
     spec: Option<WorkflowSpec>,
     report: Value,
     outcomes: BTreeMap<String, ExecutionOutcome>,
@@ -213,7 +164,123 @@ struct Run {
     secrets: Vec<String>,
     events: Vec<Value>,
     evidence: BTreeMap<String, Value>,
-    reservations: Vec<super::budget::Reservation>,
+    /// Memory for the spec and `secrets`, which never change.
+    spec_bytes: usize,
+    reservation: super::budget::Reservation,
+}
+
+impl Run {
+    fn finished(&self) -> bool {
+        matches!(
+            self.report["status"].as_str(),
+            Some("completed" | "failed" | "cancelled")
+        )
+    }
+
+    /// Whether the run has used up its deadline.
+    fn expired(&self) -> bool {
+        self.spec
+            .as_ref()
+            .is_none_or(|spec| self.started.elapsed() >= Duration::from_millis(spec.deadline_ms))
+    }
+
+    /// Whether `continue` may send the blocked step, or why not.
+    fn can_continue(&self) -> Result<(), &'static str> {
+        let blocked = &self.report["blockedOutcome"];
+        if self.cancel.load(Ordering::SeqCst)
+            || self.report["status"] != "paused"
+            || blocked["execution"] != "not_dispatched"
+        {
+            return Err("Only undispatched paused steps can continue");
+        }
+        if self.expired() {
+            return Err("Original run deadline has expired");
+        }
+        // A run stays bound to the page its earlier steps saw in a window.
+        let page_replaced = matches!(
+            blocked["error"]["code"].as_str(),
+            Some("target_changed" | "stale_ref" | "semantic_version_changed")
+        );
+        if page_replaced
+            && let Some(spec) = &self.spec
+            && let Some(step) = spec.steps.get(self.index)
+            && self
+                .contexts
+                .contains_key(step.window_id.as_ref().unwrap_or(&spec.window_id))
+        {
+            return Err("The page this run started on is gone; use a new runKey for the new page");
+        }
+        Ok(())
+    }
+
+    /// Whether `reconcile` can check the blocked step again, or why not.
+    fn can_reconcile(&self) -> Result<(), &'static str> {
+        let step = self
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.steps.get(self.index))
+            .ok_or("No blocked step to reconcile")?;
+        if step.expect.is_none() {
+            return Err("No read-only postcondition is available; inspect diagnostics");
+        }
+        Ok(())
+    }
+
+    /// What a caller may ask for next. `workflow_resume` makes the same checks,
+    /// so whoever follows this list is not refused.
+    fn allowed_actions(&self) -> Vec<&'static str> {
+        let mut actions = vec!["get"];
+        if self.spec.is_none() {
+            return actions;
+        }
+        if !self.executing {
+            let sent = self.report["blockedOutcome"]["execution"]
+                .as_str()
+                .is_some_and(|execution| execution != "not_dispatched");
+            if self.can_continue().is_ok() {
+                actions.push("continue");
+            }
+            if sent && self.can_reconcile().is_ok() {
+                actions.push("reconcile");
+            }
+        }
+        if (self.executing || self.report["status"] == "paused")
+            && !self.cancel.load(Ordering::SeqCst)
+        {
+            actions.push("cancel");
+        }
+        actions
+    }
+
+    /// What this run takes in memory, as far as its JSON tells.
+    fn retained_bytes(&self) -> usize {
+        let results = self
+            .outcomes
+            .values()
+            .map(|outcome| estimated_bytes(&outcome.data).saturating_add(1024));
+        [&self.report]
+            .into_iter()
+            .chain(self.contexts.values())
+            .chain(&self.events)
+            .chain(self.evidence.values())
+            .map(estimated_bytes)
+            .chain(results)
+            .fold(
+                std::mem::size_of::<Self>().saturating_add(self.spec_bytes),
+                usize::saturating_add,
+            )
+    }
+
+    /// Keeps, and charges, only what can still be asked for.
+    fn settle(&mut self) {
+        // The contexts stay: they tell that a run cannot go on on another page.
+        if self.can_continue().is_err() && self.can_reconcile().is_err() {
+            self.outcomes.clear();
+        }
+        let bytes = self.retained_bytes();
+        // Only the last few events can make a run larger here.
+        let _ = self.reservation.resize(bytes);
+    }
 }
 
 #[derive(Default)]
@@ -222,15 +289,44 @@ struct Registry {
     runs: HashMap<String, Arc<Mutex<Run>>>,
 }
 
+impl Registry {
+    /// Forgets the oldest run that has ended, or else the oldest that ran out
+    /// of time while paused. Its report stays in the journal. Returns whether
+    /// there was one.
+    fn evict(&mut self) -> bool {
+        let oldest = self
+            .runs
+            .iter()
+            .filter_map(|(run_id, run)| {
+                // Whoever holds the lock still needs the run.
+                let entry = run.try_lock().ok()?;
+                let ended = !entry.executing && (entry.finished() || entry.expired());
+                // Memory has the only copy of a state that could not be written.
+                (ended && entry.report.get("persistenceWarning").is_none()).then(|| {
+                    let key = entry.run_key_hash.clone();
+                    (!entry.finished(), entry.started, run_id.clone(), key)
+                })
+            })
+            .min();
+        let Some((_, _, run_id, key)) = oldest else {
+            return false;
+        };
+        self.by_key.remove(&key);
+        self.runs.remove(&run_id);
+        true
+    }
+}
+
 pub struct WorkflowService {
     pub resources: ResourceArbiter,
     directory: PathBuf,
     token: std::sync::Mutex<Option<String>>,
     authorization_generation: AtomicU64,
     app_instance_id: String,
-    journal: OnceCell<Result<Journal, String>>,
+    journal: Mutex<Option<Journal>>,
     registry: Mutex<Registry>,
-    slots: Arc<Semaphore>,
+    /// The run that has it may use the app, the others wait in line.
+    turn: Semaphore,
     storage_valid: AtomicBool,
     memory: super::budget::MemoryBudget,
 }
@@ -246,9 +342,9 @@ impl WorkflowService {
             )),
             authorization_generation: AtomicU64::new(1),
             app_instance_id: crate::identity::app_instance_id().to_owned(),
-            journal: OnceCell::new(),
+            journal: Mutex::new(None),
             registry: Mutex::new(Registry::default()),
-            slots: Arc::new(Semaphore::new(4)),
+            turn: Semaphore::new(1),
             storage_valid: AtomicBool::new(true),
             memory: super::budget::MemoryBudget::default(),
         }
@@ -295,47 +391,26 @@ impl WorkflowService {
             .is_some()
     }
 
-    /// Hydrate persisted unknown effects before changing the UI. Fresh Windows
-    /// hosts can inspect in memory; an existing durable-history directory still
-    /// fails closed under the journal's platform storage rules.
-    pub(crate) async fn recover_before_inspection(&self) -> Result<(), Value> {
-        if cfg!(unix) || self.directory.exists() {
-            self.recover_before_write().await
-        } else {
-            Ok(())
-        }
-    }
-
     pub(crate) fn reserve_inspection_memory(
         &self,
         bytes: usize,
     ) -> Result<super::budget::Reservation, Value> {
-        self.memory
-            .try_reserve(bytes)
-            .map_err(|_| error("resource_busy", "Shared retention memory budget exhausted"))
+        loop {
+            if let Ok(reservation) = self.memory.try_reserve(bytes) {
+                return Ok(reservation);
+            }
+            // Finished runs only stay in memory while nobody else needs it.
+            if !self.registry.try_lock().is_ok_and(|mut runs| runs.evict()) {
+                return Err(error(
+                    "resource_busy",
+                    "Shared retention memory budget exhausted",
+                ));
+            }
+        }
     }
 
     pub fn disable_storage(&self) {
         self.storage_valid.store(false, Ordering::SeqCst);
-    }
-
-    pub async fn recover_before_write(&self) -> Result<(), Value> {
-        if !self.storage_valid.load(Ordering::SeqCst) {
-            return Err(error(
-                "persistence_unavailable",
-                "Stable application storage is unavailable",
-            ));
-        }
-        if self.directory.exists()
-            || self
-                .token
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .is_some()
-        {
-            self.store().await?;
-        }
-        Ok(())
     }
 
     pub(crate) fn authorize(&self, args: &Value) -> Result<String, Value> {
@@ -363,108 +438,136 @@ impl WorkflowService {
         Ok(expected.to_string())
     }
 
-    async fn store(&self) -> Result<&Journal, Value> {
+    /// The journal, opened on first use and again after a failure: what went
+    /// wrong may have been put right since.
+    async fn store(&self) -> Result<Journal, Value> {
         if !self.storage_valid.load(Ordering::SeqCst) {
-            return Err(error(
-                "persistence_unavailable",
-                "Stable application storage is unavailable",
-            ));
+            return Err(self.unavailable("the app has no data directory"));
         }
-        self.journal
-            .get_or_init(|| async {
-                let directory = self.directory.clone();
-                let (journal, history) =
-                    tokio::task::spawn_blocking(move || Journal::open(&directory))
-                        .await
-                        .map_err(|_| "Journal initialization task failed".to_string())?
-                        .map_err(|e| e.to_string())?;
-                let mut latest = HashMap::new();
-                for record in history {
-                    latest.insert(record.run_id.clone(), record);
-                }
-                let mut registry = self.registry.lock().await;
-                for record in latest.into_values() {
-                    let mut report = record.report;
-                    let prior_status = report["status"]
-                        .as_str()
-                        .unwrap_or("interrupted")
-                        .to_string();
-                    let interrupted =
-                        !matches!(prior_status.as_str(), "completed" | "failed" | "cancelled");
-                    if interrupted {
-                        report["status"] = json!("interrupted");
-                        report["reason"] = json!("app_instance_changed");
-                        report["allowedNextActions"] = json!(["get", "reconcile"]);
-                    }
-                    if report["resourceIsolation"] == "quarantined"
-                        || report["blockedOutcome"]["effect"] == "possible"
-                        || (interrupted && report["mayHaveEffects"].as_bool().unwrap_or(true))
-                    {
-                        self.resources
-                            .restore_quarantine(vec!["backend".into(), "ui".into()]);
-                        report["resourceIsolation"] = json!("quarantined");
-                    }
-                    report["recoveredFromJournal"] = json!(true);
-                    let reservation = self
-                        .memory
-                        .try_reserve(
-                            estimated_bytes(&report)
-                                .saturating_mul(4)
-                                .saturating_add(8192),
-                        )
-                        .map_err(|_| {
-                            "Historical run retention exceeds the host memory budget".to_string()
-                        })?;
-                    registry
-                        .by_key
-                        .insert(record.run_key_hash.clone(), record.run_id.clone());
-                    registry.runs.insert(
-                        record.run_id,
-                        Arc::new(Mutex::new(Run {
-                            spec: None,
-                            report,
-                            outcomes: BTreeMap::new(),
-                            contexts: HashMap::new(),
-                            index: 0,
-                            started: Instant::now(),
-                            cancel: Arc::new(AtomicBool::new(false)),
-                            notify: Arc::new(Notify::new()),
-                            executing: false,
-                            run_key_hash: record.run_key_hash,
-                            spec_hash: record.spec_hash,
-                            principal_hash: record.principal_hash,
-                            secrets: Vec::new(),
-                            events: Vec::new(),
-                            evidence: BTreeMap::new(),
-                            reservations: vec![reservation],
-                        })),
-                    );
-                }
-                Ok(journal)
-            })
+        let mut current = self.journal.lock().await;
+        if let Some(journal) = current.as_ref().filter(|journal| !journal.has_failed()) {
+            return Ok(journal.clone());
+        }
+        let directory = self.directory.clone();
+        let journal = tokio::task::spawn_blocking(move || Journal::open(&directory))
             .await
-            .as_ref()
-            .map_err(|_| {
-                error(
-                    "persistence_unavailable",
-                    "Workflow journal is unavailable; new operations are disabled",
-                )
-            })
+            .map_err(|_| self.unavailable("opening it was interrupted"))?
+            .map_err(|error| self.unavailable(error.message()))?;
+        *current = Some(journal.clone());
+        Ok(journal)
     }
 
-    async fn find(&self, run_id: &str, principal_hash: &str) -> Result<Arc<Mutex<Run>>, Value> {
-        let run = self
-            .registry
-            .lock()
-            .await
-            .runs
-            .get(run_id)
-            .cloned()
-            .ok_or_else(|| error("run_not_found", "Unknown workflow run"))?;
-        if run.lock().await.principal_hash != principal_hash {
-            return Err(error("run_not_found", "Unknown workflow run"));
+    /// The journal for calls that add nothing to it. One that takes no more
+    /// records still knows the caller and its runs, so a broken disk does not
+    /// keep anybody from reading or cancelling a run.
+    async fn readable(&self) -> Result<Journal, Value> {
+        match self.store().await {
+            Ok(journal) => Ok(journal),
+            Err(error) => self.journal.lock().await.clone().ok_or(error),
         }
-        Ok(run)
+    }
+
+    fn unavailable(&self, cause: &str) -> Value {
+        json!({
+            "code":"persistence_unavailable",
+            "stage":"workflow",
+            "message":format!("Workflow journal is unavailable: {cause}"),
+            "path":self.directory.display().to_string(),
+            // Nothing ran, and the next call opens the journal again. Platforms
+            // without private files never have one.
+            "retryableBeforeDispatch":cfg!(unix)
+        })
+    }
+
+    /// A run as the journal remembers it: its last report and nothing else.
+    fn recovered(&self, record: JournalRecord) -> Run {
+        let mut run = Run {
+            spec: None,
+            report: record.report,
+            outcomes: BTreeMap::new(),
+            contexts: HashMap::new(),
+            index: 0,
+            started: Instant::now(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            notify: Arc::new(Notify::new()),
+            executing: false,
+            run_key_hash: record.run_key_hash,
+            spec_hash: record.spec_hash,
+            principal_hash: record.principal_hash,
+            secrets: Vec::new(),
+            events: Vec::new(),
+            evidence: BTreeMap::new(),
+            spec_bytes: 0,
+            reservation: self.memory.empty(),
+        };
+        run.report["recoveredFromJournal"] = json!(true);
+        // Whatever the run held or waited for ended with its process.
+        if record.app_instance_id != self.app_instance_id && !run.finished() {
+            run.report["status"] = json!("interrupted");
+            run.report["reason"] = json!("app_instance_changed");
+        }
+        run.report["allowedNextActions"] = json!(run.allowed_actions());
+        run
+    }
+
+    /// Why a run that was read back from the journal cannot be changed.
+    fn read_only(&self, run: &Run) -> Value {
+        if run.report["appInstanceId"] == self.app_instance_id.as_str() {
+            error(
+                "run_expired",
+                "Only the report of this run is kept; use a new runKey to run it again",
+            )
+        } else {
+            error(
+                "app_instance_changed",
+                "Historical runs are read-only after application restart",
+            )
+        }
+    }
+
+    /// `resourceIsolation` as it is now: a late answer, a release, a restart or
+    /// time ends a quarantine without touching the run.
+    fn isolation(&self, report: &Value) -> &'static str {
+        let request_id = &report["blockedOutcome"]["dispatch"]["requestId"];
+        let held = self.resources.list();
+        let mut held = held["quarantined"].as_array().into_iter().flatten();
+        if request_id.is_string() && held.any(|quarantine| quarantine["requestId"] == *request_id) {
+            "quarantined"
+        } else {
+            "released"
+        }
+    }
+
+    async fn find(
+        &self,
+        run_id: &str,
+        principal_hash: &str,
+        journal: &Journal,
+    ) -> Result<Arc<Mutex<Run>>, Value> {
+        let live = self.registry.lock().await.runs.get(run_id).cloned();
+        let run = match live {
+            Some(run) => Some(run),
+            None => journal
+                .find(Lookup::Run(run_id.into()))
+                .await
+                .map_err(|error| self.unavailable(error.message()))?
+                .map(|record| Arc::new(Mutex::new(self.recovered(record)))),
+        };
+        if let Some(run) = run
+            && run.lock().await.principal_hash == principal_hash
+        {
+            return Ok(run);
+        }
+        let directory = self.directory.clone();
+        let copies = tokio::task::spawn_blocking(move || super::journal::copies(&directory))
+            .await
+            .unwrap_or_default();
+        let mut message = "Unknown workflow run".to_string();
+        if !copies.is_empty() {
+            message += ". It may be among the records that were moved to ";
+            message += &copies.join(", ");
+        }
+        Err(error("run_not_found", &message))
     }
 
     async fn checkpoint(&self, run: &mut Run, event: &str) -> Result<(), Value> {
@@ -472,6 +575,7 @@ impl WorkflowService {
         run.report["revision"] = json!(revision);
         run.report["cursor"] = json!(revision);
         run.report["checkpointId"] = json!(uuid::Uuid::new_v4().to_string());
+        run.report["allowedNextActions"] = json!(run.allowed_actions());
         let status = run.report["status"].clone();
         run.events
             .push(json!({"seq":revision,"event":event,"status":status}));
@@ -499,16 +603,21 @@ impl WorkflowService {
             principal_hash: run.principal_hash.clone(),
             report: persisted,
         };
-        let result = self.store().await?.append(record).await;
-        if result.is_err() {
-            run.report["persistenceWarning"] =
-                json!("Execution result retained in memory; durable recovery is degraded");
-            return Err(error(
-                "persistence_unavailable",
-                "Journal acknowledgement failed; no further actions will be dispatched",
-            ));
-        }
-        Ok(())
+        let saved = match self.store().await {
+            Ok(journal) => journal
+                .append(record)
+                .await
+                .map_err(|error| self.unavailable(error.message())),
+            Err(error) => Err(error),
+        };
+        let warning = saved.as_ref().err().map(|error| {
+            let cause = error["message"].as_str().unwrap_or_default();
+            json!(format!(
+                "Only memory has the present state of this run, so a restart loses it. {cause}"
+            ))
+        });
+        put(&mut run.report, "persistenceWarning", warning);
+        saved
     }
 
     async fn create(
@@ -518,6 +627,11 @@ impl WorkflowService {
         backend: Arc<dyn Backend>,
     ) -> Result<Arc<Mutex<Run>>, Value> {
         let journal = self.store().await?;
+        let fingerprint = |value: &Value| {
+            journal
+                .fingerprint(value)
+                .map_err(|error| self.unavailable(error.message()))
+        };
         for step in &spec.steps {
             let value = serde_json::to_value(step)
                 .map_err(|_| error("invalid_spec", "Cannot encode step"))?;
@@ -533,18 +647,23 @@ impl WorkflowService {
         let canonical = spec
             .canonical_value()
             .map_err(|_| error("invalid_spec", "Cannot normalize workflow"))?;
-        let spec_hash = journal
-            .fingerprint(&canonical)
-            .map_err(|_| error("persistence_unavailable", "Cannot fingerprint workflow"))?;
-        let principal_hash = journal
-            .fingerprint(&json!({"principal":principal}))
-            .map_err(|_| error("persistence_unavailable", "Cannot fingerprint principal"))?;
-        let run_key_hash = journal
-            .fingerprint(&json!({"principal":principal,"logicalKey":spec.run_key}))
-            .map_err(|_| error("persistence_unavailable", "Cannot fingerprint run identity"))?;
+        let spec_hash = fingerprint(&canonical)?;
+        let principal_hash = fingerprint(&json!({"principal":principal}))?;
+        let run_key_hash = fingerprint(&json!({"principal":principal,"logicalKey":spec.run_key}))?;
         let mut registry = self.registry.lock().await;
-        if let Some(run_id) = registry.by_key.get(&run_key_hash) {
-            let existing = registry.runs[run_id].clone();
+        let existing = match registry.by_key.get(&run_key_hash) {
+            Some(run_id) => Some(registry.runs[run_id].clone()),
+            None => journal
+                .find(Lookup::Key(run_key_hash.clone()))
+                .await
+                .map_err(|error| self.unavailable(error.message()))?
+                // A run whose creation this process could not confirm never started.
+                .filter(|record| {
+                    record.event != "run_created" || record.app_instance_id != self.app_instance_id
+                })
+                .map(|record| Arc::new(Mutex::new(self.recovered(record)))),
+        };
+        if let Some(existing) = existing {
             if existing.lock().await.spec_hash != spec_hash {
                 return Err(error(
                     "run_key_conflict",
@@ -552,12 +671,6 @@ impl WorkflowService {
                 ));
             }
             return Ok(existing);
-        }
-        if registry.runs.len() >= MAX_RUNS {
-            return Err(error(
-                "resource_busy",
-                "Run retention capacity reached; existing identities are preserved",
-            ));
         }
         let mut active = 0;
         for run in registry.runs.values() {
@@ -571,19 +684,6 @@ impl WorkflowService {
                 "Active and queued workflow capacity reached",
             ));
         }
-        let reservation = self
-            .memory
-            .try_reserve(
-                estimated_bytes(&normalized)
-                    .saturating_mul(4)
-                    .saturating_add(131072),
-            )
-            .map_err(|_| {
-                error(
-                    "resource_busy",
-                    "Host run retention budget is full; existing identities are preserved",
-                )
-            })?;
         let run_id = uuid::Uuid::new_v4().to_string();
         let mut secrets = vec![principal.to_string()];
         collect_strings(&normalized["inputs"], &mut secrets);
@@ -592,7 +692,7 @@ impl WorkflowService {
         }
         collect_expression_secrets(&normalized["goal"], &mut secrets);
         let report = json!({"runId":run_id,"appInstanceId":self.app_instance_id,"buildId":env!("CARGO_PKG_VERSION"),"revision":0,"cursor":0,"status":"queued","originalTestVerdict":"not_requested","goalStatus":if spec.goal.is_some(){"inconclusive"}else{"not_requested"},"recoveryOccurred":false,"mayHaveEffects":false,"summary":{"completedSteps":0,"remainingSteps":spec.steps.len()},"steps":[],"allowedNextActions":["get","cancel"],"evidenceRefs":[],"coverage":{"sources":{"dom":"not_enabled","frontendRuntime":"not_enabled","rustTrace":"not_enabled","businessState":"not_enabled"},"businessPersistence":"unobserved","correlation":"state_only","truncated":false}});
-        let run = Arc::new(Mutex::new(Run {
+        let mut entry = Run {
             spec: Some(spec),
             report,
             outcomes: BTreeMap::new(),
@@ -608,31 +708,58 @@ impl WorkflowService {
             secrets,
             events: Vec::new(),
             evidence: BTreeMap::new(),
-            reservations: vec![reservation],
-        }));
+            // The secrets repeat strings of the spec.
+            spec_bytes: estimated_bytes(&normalized).saturating_mul(2),
+            reservation: self.memory.empty(),
+        };
+        let bytes = entry.retained_bytes();
+        while registry.runs.len() >= MAX_RUNS || entry.reservation.resize(bytes).is_err() {
+            if !registry.evict() {
+                return Err(error(
+                    "resource_busy",
+                    "No memory left for another run, and no run has ended that could make room",
+                ));
+            }
+        }
+        // Nobody can see the run before its creation is durable, so a failure
+        // leaves its runKey free for another attempt.
+        self.checkpoint(&mut entry, "run_created").await?;
+        let run = Arc::new(Mutex::new(entry));
         registry.by_key.insert(run_key_hash, run_id.clone());
         registry.runs.insert(run_id, run.clone());
         drop(registry);
-        {
-            let mut entry = run.lock().await;
-            if self.checkpoint(&mut entry, "run_created").await.is_err() {
-                entry.report["status"] = json!("failed");
-                entry.report["reason"] = json!("persistence_unavailable");
-                entry.executing = false;
-                return Ok(run.clone());
-            }
-        }
-        let manager = self.clone();
-        let task_run = run.clone();
-        tokio::spawn(async move {
-            manager.drive(task_run, backend).await;
-        });
+        self.start(run.clone(), backend);
         Ok(run)
     }
 }
 
 fn error(code: &str, message: &str) -> Value {
     json!({"code":code,"stage":"workflow","message":message,"retryableBeforeDispatch":false})
+}
+
+/// A refusal before anything was sent to the page.
+fn refused(code: &str, message: &str) -> Box<ExecutionOutcome> {
+    Box::new(ExecutionOutcome::not_dispatched(WorkflowError::new(
+        code,
+        "preparing",
+        message,
+    )))
+}
+
+/// The error an outcome is about.
+fn cause(outcome: Box<ExecutionOutcome>) -> WorkflowError {
+    outcome.error.unwrap_or_else(|| {
+        WorkflowError::new("execution_failed", "executing", "Page operation failed")
+    })
+}
+
+/// Replaces a field of a report, or removes what an earlier state left there.
+fn put(report: &mut Value, field: &str, value: Option<Value>) {
+    let report = report.as_object_mut().expect("a report is an object");
+    match value {
+        Some(value) => report.insert(field.into(), value),
+        None => report.remove(field),
+    };
 }
 
 /// Conservative accounting for retained JSON trees and map allocation overhead.
@@ -697,79 +824,82 @@ fn collect_expression_secrets(value: &Value, secrets: &mut Vec<String>) {
     }
 }
 
-fn terminal_actions(status: &str, unknown: bool) -> Vec<&'static str> {
-    if unknown {
-        return vec!["get", "reconcile", "cancel"];
-    }
-    match status {
-        "paused" => vec!["get", "continue", "cancel"],
-        "queued" | "running" | "cancelling" => vec!["get", "cancel"],
-        _ => vec!["get"],
-    }
-}
-
 impl WorkflowService {
+    /// Drives a run in a task of its own. One that panics still ends its run,
+    /// which would otherwise look alive and keep its place until a restart.
+    fn start(self: &Arc<Self>, run: Arc<Mutex<Run>>, backend: Arc<dyn Backend>) {
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let driven = tokio::spawn(manager.clone().drive(run.clone(), backend));
+            if driven.await.is_ok() {
+                return;
+            }
+            let error = WorkflowError::new(
+                "execution_failed",
+                "executing",
+                "The connector itself failed during this run. The error output of the app says why",
+            );
+            // Once a write may have been sent, nobody knows how far it came.
+            let outcome = if run.lock().await.report["mayHaveEffects"] == true {
+                ExecutionOutcome::unknown(error)
+            } else {
+                ExecutionOutcome::not_dispatched(error)
+            };
+            manager
+                .stop(&run, "failed", "execution_failed", Some(outcome))
+                .await;
+        });
+    }
+
     async fn drive(self: Arc<Self>, run: Arc<Mutex<Run>>, backend: Arc<dyn Backend>) {
-        let (spec, started, cancel, notify) = {
+        let (spec, started, cancel, notify, holder) = {
             let entry = run.lock().await;
+            let run_id = entry.report["runId"].as_str().unwrap_or_default();
             (
                 entry.spec.clone().unwrap(),
                 entry.started,
                 entry.cancel.clone(),
                 entry.notify.clone(),
+                format!("workflow_run {run_id}"),
             )
         };
         let deadline = started + Duration::from_millis(spec.deadline_ms);
-        let slot = tokio::select! {
-            slot=self.slots.clone().acquire_owned()=>slot.ok(),
-            _=notify.notified()=>None,
+        // A run whose time ends in line still asks for the lease: the refusal
+        // names who had the app.
+        let _turn = tokio::select! {
+            turn=self.turn.acquire()=>turn.ok(),
+            _=cancelled(&cancel,&notify)=>None,
             _=tokio::time::sleep_until(deadline.into())=>None,
-        };
-        let Some(_slot) = slot else {
-            self.stop(
-                &run,
-                if cancel.load(Ordering::SeqCst) {
-                    "cancelled"
-                } else {
-                    "failed"
-                },
-                "condition_timeout",
-                None,
-            )
-            .await;
-            return;
         };
         // Unknown input handlers may invoke the backend and alter focus. This conservative
         // lease covers the entire segment and is inherited by internal tool execution.
-        let lease = match self
-            .resources
-            .try_acquire(vec!["backend".into(), "ui".into()])
-        {
+        // Other tools only delay a run, a quarantine stops it at once.
+        let request = LeaseRequest::exclusive(["backend", "ui"]).held_by(holder);
+        let lease = tokio::select! {
+            lease=self.resources.acquire_within(request,remaining(deadline))=>lease,
+            _=cancelled(&cancel,&notify)=>Err(Value::Null),
+        };
+        let lease = match lease {
             Ok(lease) => lease,
-            Err(_) => {
-                self.stop(
-                    &run,
-                    "paused",
+            Err(busy) => {
+                let mut outcome = ExecutionOutcome::not_dispatched(WorkflowError::new(
                     "resource_busy",
-                    Some(ExecutionOutcome::not_dispatched(WorkflowError::new(
-                        "resource_busy",
-                        "acquiring",
-                        "Another operation owns the required resources",
-                    ))),
-                )
-                .await;
+                    "acquiring",
+                    busy["message"].as_str().unwrap_or_default(),
+                ));
+                outcome.data = json!({"holders":busy["holders"],"quarantines":busy["quarantines"]});
+                self.hold(&run, Box::new(outcome)).await;
                 return;
             }
         };
-        {
+        let saved = {
             let mut entry = run.lock().await;
             entry.report["status"] = json!("running");
-            if self.checkpoint(&mut entry, "run_started").await.is_err() {
-                entry.executing = false;
-                entry.report["status"] = json!("paused");
-                entry.report["reason"] = json!("persistence_unavailable");
-                return;
-            }
+            self.checkpoint(&mut entry, "run_started").await
+        };
+        if let Err(error) = saved {
+            self.hold(&run, unsaved(error)).await;
+            return;
         }
         // A continuation rechecks the last verified boundary before touching the
         // remaining plan. Completed actions are never executed a second time.
@@ -797,43 +927,38 @@ impl WorkflowService {
         };
         if let Some((window, condition, context, results)) = previous {
             let checked = match condition {
-                Ok(condition) => {
-                    observe_condition(
-                        &*backend,
-                        &window,
-                        &serde_json::to_value(condition).unwrap(),
-                        &context,
-                        &results,
-                        (Instant::now() + Duration::from_millis(spec.defaults.locator_timeout_ms))
-                            .min(deadline),
-                        &cancel,
-                        &notify,
-                    )
-                    .await
-                }
+                Ok(condition) => observe_condition(
+                    &*backend,
+                    &window,
+                    &serde_json::to_value(condition).unwrap(),
+                    &context,
+                    &results,
+                    (Instant::now() + Duration::from_millis(spec.defaults.locator_timeout_ms))
+                        .min(deadline),
+                    &cancel,
+                    &notify,
+                )
+                .await
+                .map_err(cause),
                 Err(error) => Err(error),
             };
-            if checked.is_err() {
-                // A revalidation cut short by cancellation or by the run deadline proves
-                // nothing about the boundary, and a run past its deadline cannot be
-                // continued, so only a genuine mismatch pauses as a failed precondition.
+            if let Err(mut error) = checked {
                 if cancel.load(Ordering::SeqCst) {
                     self.stop(&run, "cancelled", "cancel_requested", None).await;
-                } else if Instant::now() >= deadline {
-                    self.stop(&run, "failed", "condition_timeout", None).await;
-                } else {
-                    self.stop(
-                        &run,
-                        "paused",
-                        "precondition_failed",
-                        Some(ExecutionOutcome::not_dispatched(WorkflowError::new(
-                            "precondition_failed",
-                            "preparing",
-                            "The last verified boundary no longer holds",
-                        ))),
-                    )
-                    .await;
+                    return;
                 }
+                // A check cut short by the run deadline proves nothing about the
+                // boundary, and one that never saw the page says why. Only a
+                // condition that stayed false is a failed precondition.
+                if error.code == "condition_timeout" && Instant::now() < deadline {
+                    error.code = "precondition_failed".into();
+                    error.message = format!(
+                        "The last verified boundary no longer holds. {}",
+                        error.message
+                    );
+                }
+                let outcome = Box::new(ExecutionOutcome::not_dispatched(error));
+                self.hold(&run, outcome).await;
                 return;
             }
         }
@@ -842,13 +967,12 @@ impl WorkflowService {
             if index >= spec.steps.len() {
                 break;
             }
-            if cancel.load(Ordering::SeqCst) {
-                self.stop(&run, "cancelled", "cancelled_before_dispatch", None)
-                    .await;
-                return;
-            }
-            if Instant::now() >= deadline {
-                self.stop(&run, "failed", "condition_timeout", None).await;
+            if cancel.load(Ordering::SeqCst) || Instant::now() >= deadline {
+                let outcome = refused(
+                    "condition_timeout",
+                    "The run deadline passed before this step could start",
+                );
+                self.hold(&run, outcome).await;
                 return;
             }
             let step_started = Instant::now();
@@ -866,13 +990,8 @@ impl WorkflowService {
             let step = match resolved {
                 Ok(s) => s,
                 Err(e) => {
-                    self.stop(
-                        &run,
-                        "paused",
-                        &e.code.clone(),
-                        Some(ExecutionOutcome::not_dispatched(e)),
-                    )
-                    .await;
+                    self.hold(&run, Box::new(ExecutionOutcome::not_dispatched(e)))
+                        .await;
                     return;
                 }
             };
@@ -903,51 +1022,35 @@ impl WorkflowService {
             )
             .await;
             let prepared = match prepared {
-                Ok(v) if v["ok"] == true && v["ready"] == true => v,
-                Ok(v) => {
-                    let e = page_error(&v, "observation_failed");
-                    cleanup(&*backend, &window, &observation_id, &context).await;
-                    self.stop(
-                        &run,
-                        "paused",
-                        &e.code.clone(),
-                        Some(ExecutionOutcome::not_dispatched(e)),
-                    )
-                    .await;
-                    return;
-                }
-                Err(e) => {
-                    cleanup(&*backend, &window, &observation_id, &context).await;
-                    self.stop(
-                        &run,
-                        "paused",
-                        &e.code.clone(),
-                        Some(ExecutionOutcome::not_dispatched(e)),
-                    )
-                    .await;
-                    return;
-                }
-            };
-            if context.get("pageEpoch").is_some()
-                && context["pageEpoch"] != prepared["context"]["pageEpoch"]
-            {
-                cleanup(&*backend, &window, &observation_id, &context).await;
-                self.stop(
-                    &run,
-                    "paused",
-                    "target_changed",
-                    Some(ExecutionOutcome::not_dispatched(WorkflowError::new(
+                Ok(v) if v["ok"] == true && v["ready"] == true => Ok(v),
+                Ok(v) => Err(page_error(&v, "observation_failed")),
+                Err(outcome) => Err(cause(outcome)),
+            }
+            .and_then(|prepared| {
+                if context.get("pageEpoch").is_some()
+                    && context["pageEpoch"] != prepared["context"]["pageEpoch"]
+                {
+                    return Err(WorkflowError::new(
                         "target_changed",
                         "preparing",
                         "Page identity changed",
-                    ))),
-                )
-                .await;
-                return;
-            }
+                    ));
+                }
+                Ok(prepared)
+            });
+            let prepared = match prepared {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    // Preparing only looks at the page, so the step was not sent.
+                    cleanup(&*backend, &window, &observation_id, &context).await;
+                    self.hold(&run, Box::new(ExecutionOutcome::not_dispatched(error)))
+                        .await;
+                    return;
+                }
+            };
             context = prepared["context"].clone();
             context["pollIntervalMs"] = json!(spec.defaults.poll_interval_ms);
-            {
+            let mut saved = {
                 let mut entry = run.lock().await;
                 entry.contexts.insert(window.clone(), context.clone());
                 entry.report["coverage"]["sources"]["dom"] = json!("available");
@@ -956,67 +1059,25 @@ impl WorkflowService {
                 entry.report["dispatchContext"]["requestId"] = json!(request_id);
                 entry.report["dispatchContext"]["windowId"] = json!(window);
                 entry.report["dispatchContext"]["attempt"] = json!(1);
-                if self.checkpoint(&mut entry, "step_prepared").await.is_err() {
-                    drop(entry);
-                    cleanup(&*backend, &window, &observation_id, &context).await;
-                    self.stop(
-                        &run,
-                        "paused",
-                        "persistence_unavailable",
-                        Some(ExecutionOutcome::not_dispatched(WorkflowError::new(
-                            "persistence_unavailable",
-                            "preparing",
-                            "Cannot persist step preparation",
-                        ))),
-                    )
-                    .await;
-                    return;
-                }
-            }
-            if cancel.load(Ordering::SeqCst) || Instant::now() >= step_deadline {
-                cleanup(&*backend, &window, &observation_id, &context).await;
-                let (status, reason) = pre_dispatch_stop(cancel.load(Ordering::SeqCst));
-                self.stop(&run, status, reason, None).await;
-                return;
-            }
-            if writing {
+                self.checkpoint(&mut entry, "step_prepared").await
+            };
+            let on_time = || !cancel.load(Ordering::SeqCst) && Instant::now() < step_deadline;
+            if saved.is_ok() && writing && on_time() {
                 let mut entry = run.lock().await;
                 entry.report["mayHaveEffects"] = json!(true);
-                if self
-                    .checkpoint(&mut entry, "step_dispatch_intent")
-                    .await
-                    .is_err()
-                {
-                    drop(entry);
-                    cleanup(&*backend, &window, &observation_id, &context).await;
-                    self.stop(
-                        &run,
-                        "paused",
-                        "persistence_unavailable",
-                        Some(ExecutionOutcome::not_dispatched(WorkflowError::new(
-                            "persistence_unavailable",
-                            "dispatching",
-                            "Dispatch intent is not durable",
-                        ))),
-                    )
-                    .await;
-                    return;
-                }
+                saved = self.checkpoint(&mut entry, "step_dispatch_intent").await;
             }
-            if cancel.load(Ordering::SeqCst) || Instant::now() >= step_deadline {
+            let ready = match saved {
+                Err(error) => Err(unsaved(error)),
+                Ok(()) if on_time() => Ok(()),
+                Ok(()) => Err(refused(
+                    "condition_timeout",
+                    "The step ran out of time while it was prepared",
+                )),
+            };
+            if let Err(outcome) = ready {
                 cleanup(&*backend, &window, &observation_id, &context).await;
-                let (status, reason) = pre_dispatch_stop(cancel.load(Ordering::SeqCst));
-                self.stop(
-                    &run,
-                    status,
-                    reason,
-                    Some(ExecutionOutcome::not_dispatched(WorkflowError::new(
-                        reason,
-                        "dispatching",
-                        "Dispatch stopped at deadline or cancellation boundary",
-                    ))),
-                )
-                .await;
+                self.hold(&run, outcome).await;
                 return;
             }
             let execution_started = Instant::now();
@@ -1036,24 +1097,33 @@ impl WorkflowService {
                 .await
                 {
                     Ok(data) => ExecutionOutcome::completed(data, EffectStatus::None),
-                    Err(e) => ExecutionOutcome::failed(e, EffectStatus::None),
+                    Err(outcome) => *outcome,
                 }
             } else {
-                let request = if operation == "tool" {
+                let mut request = if operation == "tool" {
                     json!({"cmd":"tool","tool":step_value["tool"],"args":step_value["args"]})
                 } else {
-                    json!({"cmd":"execute","observationId":observation_id,"context":context,"step":step_value,"timeoutMs":remaining_ms(step_deadline)})
+                    json!({"cmd":"execute","observationId":observation_id,"context":context,"step":step_value})
                 };
                 let locator_deadline = (Instant::now()
                     + Duration::from_millis(spec.defaults.locator_timeout_ms))
                 .min(step_deadline);
+                // What the page last said was missing.
+                let mut missing = None;
                 let response = loop {
                     if cancel.load(Ordering::SeqCst) {
-                        break Ok(
-                            json!({"ok":false,"dispatched":false,"error":{"code":"cancel_requested","stage":"preparing","message":"Cancellation requested before dispatch"}}),
-                        );
+                        break Err(refused(
+                            "cancel_requested",
+                            "Cancellation requested before dispatch",
+                        ));
                     }
-                    let response = bounded_call(
+                    if operation != "tool" {
+                        let left = remaining_ms(step_deadline);
+                        request["timeoutMs"] = json!(left);
+                        // The page must not act once the step's time is up.
+                        request["dispatchBeforeMs"] = json!(crate::handlers::now_ms() + left);
+                    }
+                    let mut response = bounded_call(
                         &*backend,
                         &window,
                         request.clone(),
@@ -1062,21 +1132,41 @@ impl WorkflowService {
                         writing,
                     )
                     .await;
-                    let may_requery = response.as_ref().is_ok_and(|value| {
+                    let out_of_time = response.as_ref().is_err_and(|outcome| {
+                        let error = outcome.error.as_ref();
+                        error.is_some_and(|error| error.code == "condition_timeout")
+                    });
+                    // An attempt there was no time for says less than the one before.
+                    if out_of_time && let Some(answer) = missing.take() {
+                        response = Ok(answer);
+                    }
+                    let look_again = response.as_ref().is_ok_and(|value| {
                         value["ok"] == false
                             && value["dispatched"] == false
                             && matches!(
                                 value["error"]["code"].as_str(),
-                                Some("target_not_found" | "not_actionable")
+                                Some(
+                                    "target_not_found"
+                                        | "not_actionable"
+                                        | "ambiguous_target"
+                                        | "semantic_budget_exceeded"
+                                )
                             )
                     });
-                    if !may_requery || Instant::now() >= locator_deadline {
+                    if look_again && Instant::now() < locator_deadline {
+                        let next =
+                            Instant::now() + Duration::from_millis(spec.defaults.poll_interval_ms);
+                        tokio::select! {
+                            _=tokio::time::sleep_until(next.min(locator_deadline).into())=>{},
+                            _=cancelled(&cancel,&notify)=>{},
+                        }
+                    }
+                    // Out of time, the page's last answer says what was missing.
+                    // Another attempt could only say that the time is up.
+                    if !look_again || Instant::now() >= locator_deadline {
                         break response;
                     }
-                    tokio::select! {
-                        _=tokio::time::sleep(Duration::from_millis(spec.defaults.poll_interval_ms.min(remaining_ms(locator_deadline))))=>{},
-                        _=notify.notified()=>{},
-                    }
+                    missing = response.ok();
                 };
                 match response {
                     Ok(value) if value["ok"] == true && value["dispatched"] == writing => {
@@ -1117,48 +1207,22 @@ impl WorkflowService {
                             ExecutionOutcome::failed(e, EffectStatus::None)
                         }
                     }
-                    Err(e) if e.code == "outcome_unknown" => {
-                        let mut out = ExecutionOutcome::unknown(e);
-                        if !writing {
-                            out.effect = EffectStatus::None;
-                        }
-                        out
-                    }
-                    Err(e)
-                        if matches!(
-                            e.code.as_str(),
-                            "target_not_found" | "target_changed" | "unauthorized"
-                        ) =>
-                    {
-                        ExecutionOutcome::not_dispatched(e)
-                    }
-                    Err(e) => ExecutionOutcome::failed(
-                        e,
-                        if writing {
-                            EffectStatus::Possible
-                        } else {
-                            EffectStatus::None
-                        },
-                    ),
+                    Err(outcome) => *outcome,
                 }
             };
             let mut outcome = outcome;
             outcome.timing = json!({"preparingMs":execution_started.duration_since(step_started).as_millis(),"executionMs":execution_started.elapsed().as_millis()});
-            let reservation = self
-                .memory
-                .try_reserve(estimated_bytes(&outcome.data).saturating_mul(4));
-            match reservation {
-                Ok(reservation) => run.lock().await.reservations.push(reservation),
-                Err(_) => {
-                    outcome.data = Value::Null;
-                    outcome.error = Some(WorkflowError::new(
-                        "capture_incomplete",
-                        "retaining",
-                        "Result exceeded the remaining host retention budget",
-                    ));
-                    outcome.verification = VerificationStatus::Inconclusive;
-                    outcome.coverage = json!({"truncated":true});
-                }
+            // A result is kept for later steps and in the report.
+            let result_bytes = estimated_bytes(&outcome.data).saturating_mul(2);
+            if !self.make_room(&run, result_bytes).await {
+                outcome.data = Value::Null;
+                outcome.error = Some(WorkflowError::new(
+                    "capture_incomplete",
+                    "retaining",
+                    "Result exceeded the remaining host retention budget",
+                ));
+                outcome.verification = VerificationStatus::Inconclusive;
+                outcome.coverage = json!({"truncated":true});
             }
             outcome.dispatch = super::security::dispatch_metadata(&context);
             outcome.dispatch["requestId"] = json!(request_id);
@@ -1167,25 +1231,30 @@ impl WorkflowService {
                 json!(writing && outcome.execution != ExecutionStatus::NotDispatched);
             outcome.coverage["correlation"] = json!("state_only");
             outcome.coverage["businessPersistence"] = json!("unobserved");
+            // Only a write that may still be running isolates the app. The request ID
+            // lets its late answer end that.
+            let quarantined = outcome.execution == ExecutionStatus::OutcomeUnknown
+                && outcome.effect != EffectStatus::None;
+            if quarantined {
+                lease.quarantine_request("outcome_unknown", Some(&request_id));
+            }
             // Preserve the completion result before verification or optional evidence work.
-            {
+            let saved = {
                 let mut entry = run.lock().await;
                 entry.report["blockedOutcome"] = serde_json::to_value(&outcome).unwrap();
-                if self
-                    .checkpoint(&mut entry, "step_execution_result")
-                    .await
-                    .is_err()
-                {
-                    drop(entry);
-                    cleanup(&*backend, &window, &observation_id, &context).await;
-                    if outcome.effect != EffectStatus::None && writing {
-                        lease.quarantine("outcome_unknown");
-                        run.lock().await.report["resourceIsolation"] = json!("quarantined");
-                    }
-                    self.stop(&run, "paused", "persistence_unavailable", Some(outcome))
-                        .await;
-                    return;
+                if quarantined {
+                    entry.report["resourceIsolation"] = json!("quarantined");
                 }
+                self.checkpoint(&mut entry, "step_execution_result").await
+            };
+            if let Err(error) = saved {
+                cleanup(&*backend, &window, &observation_id, &context).await;
+                outcome
+                    .error
+                    .get_or_insert_with(|| reported(&error, "persistence_unavailable"));
+                self.stop(&run, "paused", "persistence_unavailable", Some(outcome))
+                    .await;
+                return;
             }
             let verification_started = Instant::now();
             if outcome.execution == ExecutionStatus::Completed
@@ -1209,7 +1278,8 @@ impl WorkflowService {
                 .await
                 {
                     Ok(_) => outcome.verification = VerificationStatus::Passed,
-                    Err(mut e) => {
+                    Err(failure) => {
+                        let mut e = cause(failure);
                         if e.code == "condition_timeout" {
                             e.code = "postcondition_failed".into();
                         }
@@ -1225,17 +1295,6 @@ impl WorkflowService {
             outcome.timing["verificationMs"] = json!(verification_started.elapsed().as_millis());
             outcome.timing["totalMs"] = json!(step_started.elapsed().as_millis());
             if !outcome.is_success(step.expect.is_some()) {
-                if writing
-                    && (outcome.effect == EffectStatus::Possible
-                        || (outcome.execution == ExecutionStatus::Completed
-                            && matches!(
-                                outcome.verification,
-                                VerificationStatus::Failed | VerificationStatus::Inconclusive
-                            )))
-                {
-                    lease.quarantine("outcome_unknown");
-                    run.lock().await.report["resourceIsolation"] = json!("quarantined");
-                }
                 let evidence_started = Instant::now();
                 let grace = spec.defaults.failure_evidence_grace_ms;
                 let evidence_bytes = step
@@ -1274,6 +1333,10 @@ impl WorkflowService {
                 }
                 outcome.timing["evidenceMs"] = json!(evidence_started.elapsed().as_millis());
                 cleanup(&*backend, &window, &observation_id, &context).await;
+                if outcome.execution == ExecutionStatus::NotDispatched {
+                    self.hold(&run, Box::new(outcome)).await;
+                    return;
+                }
                 let reason = outcome
                     .error
                     .as_ref()
@@ -1294,7 +1357,7 @@ impl WorkflowService {
                 return;
             }
             cleanup(&*backend, &window, &observation_id, &context).await;
-            {
+            let saved = {
                 let mut entry = run.lock().await;
                 entry.outcomes.insert(step.id.clone(), outcome.clone());
                 entry.index += 1;
@@ -1303,22 +1366,14 @@ impl WorkflowService {
                     .unwrap()
                     .push(json!({"id":step.id,"status":"succeeded","outcome":outcome}));
                 entry.report["summary"] = json!({"completedSteps":entry.index,"remainingSteps":spec.steps.len()-entry.index});
-                entry
-                    .report
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("blockedOutcome");
-                entry.report.as_object_mut().unwrap().remove("blockedStep");
-                if self
-                    .checkpoint(&mut entry, "step_verification_result")
+                put(&mut entry.report, "blockedOutcome", None);
+                put(&mut entry.report, "blockedStep", None);
+                self.checkpoint(&mut entry, "step_verification_result")
                     .await
-                    .is_err()
-                {
-                    entry.executing = false;
-                    entry.report["status"] = json!("paused");
-                    entry.report["reason"] = json!("persistence_unavailable");
-                    return;
-                }
+            };
+            if let Err(error) = saved {
+                self.hold(&run, unsaved(error)).await;
+                return;
             }
         }
         if cancel.load(Ordering::SeqCst) {
@@ -1348,11 +1403,20 @@ impl WorkflowService {
                     &notify,
                 )
                 .await
-                .map(|_| ()),
+                .map(|_| ())
+                .map_err(cause),
                 Err(e) => Err(e),
             };
             if let Err(e) = verdict {
-                run.lock().await.report["goalStatus"] = json!("failed");
+                if cancel.load(Ordering::SeqCst) {
+                    self.stop(&run, "cancelled", "cancel_requested", None).await;
+                    return;
+                }
+                {
+                    let mut entry = run.lock().await;
+                    entry.report["goalStatus"] = json!("failed");
+                    entry.report["goalError"] = json!(e);
+                }
                 self.stop(&run, "failed", &e.code, None).await;
                 return;
             }
@@ -1361,9 +1425,30 @@ impl WorkflowService {
         self.stop(&run, "completed", "", None).await;
     }
 
+    /// Stops before the step at hand was sent. The run can go on from there
+    /// unless somebody cancelled it or its time is up.
+    async fn hold(&self, run: &Mutex<Run>, outcome: Box<ExecutionOutcome>) {
+        let (cancelled, expired) = {
+            let entry = run.lock().await;
+            (entry.cancel.load(Ordering::SeqCst), entry.expired())
+        };
+        if cancelled {
+            self.stop(run, "cancelled", "cancelled_before_dispatch", None)
+                .await;
+            return;
+        }
+        let status = if expired { "failed" } else { "paused" };
+        let reason = outcome
+            .error
+            .as_ref()
+            .map_or("execution_failed", |error| error.code.as_str())
+            .to_string();
+        self.stop(run, status, &reason, Some(*outcome)).await;
+    }
+
     async fn stop(
         &self,
-        run: &Arc<Mutex<Run>>,
+        run: &Mutex<Run>,
         status: &str,
         reason: &str,
         outcome: Option<ExecutionOutcome>,
@@ -1371,15 +1456,29 @@ impl WorkflowService {
         let mut entry = run.lock().await;
         entry.executing = false;
         entry.report["status"] = json!(status);
-        if !reason.is_empty() {
-            entry.report["reason"] = json!(reason);
-        }
+        put(
+            &mut entry.report,
+            "reason",
+            (!reason.is_empty()).then(|| json!(reason)),
+        );
+        // The intent recorded before a dispatch says nothing about a step that
+        // was refused after all.
+        let has_effect = |outcome: &ExecutionOutcome| outcome.effect != EffectStatus::None;
+        let may_have_effects =
+            entry.outcomes.values().any(has_effect) || outcome.as_ref().is_some_and(has_effect);
+        entry.report["mayHaveEffects"] = json!(may_have_effects);
         let unknown = outcome
             .as_ref()
             .is_some_and(|o| o.execution == ExecutionStatus::OutcomeUnknown);
-        if let Some(outcome) = outcome {
-            entry.report["blockedOutcome"] = serde_json::to_value(outcome).unwrap();
-        }
+        let blocked_step = entry
+            .spec
+            .as_ref()
+            .filter(|_| outcome.is_some())
+            .and_then(|spec| spec.steps.get(entry.index))
+            .map(|step| json!(step.id));
+        put(&mut entry.report, "blockedStep", blocked_step);
+        let blocked_outcome = outcome.map(|outcome| serde_json::to_value(outcome).unwrap());
+        put(&mut entry.report, "blockedOutcome", blocked_outcome);
         let old = entry.report["originalTestVerdict"]
             .as_str()
             .unwrap_or("not_requested");
@@ -1392,45 +1491,74 @@ impl WorkflowService {
                 "failed"
             });
         }
-        let blocked_dispatched = entry.report["blockedOutcome"]["execution"]
-            .as_str()
-            .is_some_and(|s| s != "not_dispatched");
-        entry.report["allowedNextActions"] = json!(if status == "paused" && blocked_dispatched {
-            vec!["get", "reconcile", "cancel"]
-        } else {
-            terminal_actions(status, unknown)
-        });
         let _ = self.checkpoint(&mut entry, &format!("run_{status}")).await;
+        entry.settle();
         entry.notify.notify_waiters();
+    }
+
+    /// Charges `extra` bytes for `run` on top of what it holds, if need be in
+    /// place of runs that have ended.
+    async fn make_room(&self, run: &Mutex<Run>, extra: usize) -> bool {
+        loop {
+            {
+                let mut entry = run.lock().await;
+                let bytes = entry.retained_bytes().saturating_add(extra);
+                if entry.reservation.resize(bytes).is_ok() {
+                    return true;
+                }
+            }
+            if !self.registry.lock().await.evict() {
+                return false;
+            }
+        }
     }
 }
 
-/// Status and reason for a run stopped at a pre-dispatch boundary. Only an explicit
-/// cancellation is reported as one; an exhausted step or run budget is a timeout,
-/// matching every other deadline boundary in the run.
-fn pre_dispatch_stop(cancelled: bool) -> (&'static str, &'static str) {
-    if cancelled {
-        ("cancelled", "cancelled_before_dispatch")
-    } else {
-        ("failed", "condition_timeout")
+/// Resolves once the run is cancelled, also when that was asked for earlier.
+async fn cancelled(cancel: &AtomicBool, notify: &Notify) {
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        // `notify_waiters` only reaches waiters that are already registered.
+        notified.as_mut().enable();
+        if cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        notified.await;
     }
+}
+
+fn remaining(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
 }
 
 fn remaining_ms(deadline: Instant) -> u64 {
-    deadline
-        .saturating_duration_since(Instant::now())
-        .as_millis()
-        .min(u64::MAX as u128) as u64
+    remaining(deadline).as_millis().min(u64::MAX as u128) as u64
 }
+
+/// The error a JSON report describes, or a general one if it does not.
+fn reported(report: &Value, fallback: &str) -> WorkflowError {
+    serde_json::from_value(report.clone())
+        .unwrap_or_else(|_| WorkflowError::new(fallback, "executing", "Page operation failed"))
+}
+
+/// A step that was not sent because its record could not be written.
+fn unsaved(error: Value) -> Box<ExecutionOutcome> {
+    Box::new(ExecutionOutcome::not_dispatched(reported(
+        &error,
+        "persistence_unavailable",
+    )))
+}
+
 fn page_error(value: &Value, fallback: &str) -> WorkflowError {
-    WorkflowError::new(
-        value["error"]["code"].as_str().unwrap_or(fallback),
-        value["error"]["stage"].as_str().unwrap_or("executing"),
-        value["error"]["message"]
-            .as_str()
-            .unwrap_or("Page operation failed"),
-    )
+    let mut error = reported(&value["error"], fallback);
+    // The page runtime has its own words for a page that was replaced.
+    if matches!(error.code.as_str(), "stale_context" | "runtime_missing") {
+        error.code = "target_changed".into();
+    }
+    error
 }
+
 fn results_data(outcomes: &BTreeMap<String, ExecutionOutcome>) -> BTreeMap<String, Value> {
     outcomes
         .iter()
@@ -1445,29 +1573,79 @@ async fn bounded_call(
     deadline: Instant,
     request_id: String,
     writing: bool,
-) -> Result<Value, WorkflowError> {
+) -> Result<Value, Box<ExecutionOutcome>> {
     if Instant::now() >= deadline {
-        return Err(WorkflowError::new(
+        return Err(refused(
             "condition_timeout",
-            "preparing",
             "No remaining execution budget",
         ));
     }
-    tokio::time::timeout_at(
-        deadline.into(),
-        backend.call(window, request, remaining_ms(deadline), request_id),
+    let answer_by = if writing {
+        deadline + ANSWER_GRACE
+    } else {
+        deadline
+    };
+    let give_up = if writing {
+        answer_by + BACKEND_MARGIN
+    } else {
+        answer_by
+    };
+    let answer = tokio::time::timeout_at(
+        give_up.into(),
+        backend.call(window, request, remaining_ms(answer_by), request_id),
     )
     .await
     .unwrap_or_else(|_| {
-        Err(WorkflowError::new(
-            if writing {
-                "outcome_unknown"
-            } else {
-                "condition_timeout"
-            },
+        Err(Box::new(ExecutionOutcome::unknown(WorkflowError::new(
+            "outcome_unknown",
             "executing",
             "Operation exceeded its remaining deadline",
-        ))
+        ))))
+    })
+    .and_then(|value| {
+        // The page runtime's word for a request that reached it too late.
+        if value["error"]["code"] == "deadline_expired" {
+            return Err(refused(
+                "condition_timeout",
+                "The request reached the page too late",
+            ));
+        }
+        Ok(value)
+    });
+    // On its way to the page, the time left is rounded down to whole milliseconds
+    // several times, so the bridge and the page give up a little too early.
+    if answer.is_err() && remaining(deadline) < Duration::from_millis(10) {
+        tokio::time::sleep_until(deadline.into()).await;
+    }
+    let late = Instant::now() >= deadline;
+    answer.map_err(|mut outcome| {
+        // Unanswered, a read has done nothing and can simply be asked again.
+        if !writing {
+            outcome.effect = EffectStatus::None;
+            if outcome.execution == ExecutionStatus::OutcomeUnknown {
+                let code = if late {
+                    "condition_timeout"
+                } else {
+                    "observation_failed"
+                };
+                let mut error = cause(outcome);
+                error.code = code.into();
+                return Box::new(ExecutionOutcome::failed(error, EffectStatus::None));
+            }
+        }
+        // Without time left to send a request, the bridge names no code, or one
+        // that says the page was too busy.
+        if late
+            && outcome.execution == ExecutionStatus::NotDispatched
+            && let Some(error) = &mut outcome.error
+            && matches!(
+                error.code.as_str(),
+                "execution_failed" | "execution_timeout"
+            )
+        {
+            error.code = "condition_timeout".into();
+        }
+        outcome
     })
 }
 
@@ -1481,7 +1659,7 @@ async fn observe_condition(
     deadline: Instant,
     cancel: &AtomicBool,
     notify: &Notify,
-) -> Result<Value, WorkflowError> {
+) -> Result<Value, Box<ExecutionOutcome>> {
     let id = uuid::Uuid::new_v4().to_string();
     let prepared=bounded_call(backend,window,json!({"cmd":"prepare","observationId":id,"context":context,"condition":condition,"results":results,"timeoutMs":remaining_ms(deadline)}),deadline,uuid::Uuid::new_v4().to_string(),false).await;
     let result = match prepared {
@@ -1491,8 +1669,8 @@ async fn observe_condition(
             )
             .await
         }
-        Ok(value) => Err(page_error(&value, "observation_failed")),
-        Err(error) => Err(error),
+        Ok(value) => Err(unread(page_error(&value, "observation_failed"))),
+        Err(outcome) => Err(outcome),
     };
     cleanup(backend, window, &id, context).await;
     result
@@ -1509,38 +1687,71 @@ async fn wait_condition(
     deadline: Instant,
     cancel: &AtomicBool,
     notify: &Notify,
-) -> Result<Value, WorkflowError> {
+) -> Result<Value, Box<ExecutionOutcome>> {
+    let cancel_requested = || {
+        unread(WorkflowError::new(
+            "cancel_requested",
+            "waiting",
+            "Cancellation requested",
+        ))
+    };
+    // What kept the condition from being checked when the page was last asked.
+    let mut issue: Option<WorkflowError> = None;
+    let mut asked = false;
     loop {
         if cancel.load(Ordering::SeqCst) {
-            return Err(WorkflowError::new(
-                "cancel_requested",
-                "waiting",
-                "Cancellation requested",
-            ));
+            return Err(cancel_requested());
         }
         if Instant::now() >= deadline {
-            return Err(WorkflowError::new(
-                "condition_timeout",
-                "waiting",
-                "Condition did not become true within the remaining deadline",
-            ));
+            return Err(unmet(issue));
         }
-        let request = json!({"cmd":"condition","condition":condition,"context":context,"observationId":observation_id,"results":results});
+        let request = json!({"cmd":"condition","condition":condition,"context":context,"observationId":observation_id,"results":results,"timeoutMs":remaining_ms(deadline)});
         let response = tokio::select! {
-            value=bounded_call(backend,window,request,deadline,uuid::Uuid::new_v4().to_string(),false)=>value?,
-            _=notify.notified()=>return Err(WorkflowError::new("cancel_requested","waiting","Cancellation requested")),
+            value=bounded_call(backend,window,request,deadline,uuid::Uuid::new_v4().to_string(),false)=>value,
+            _=cancelled(cancel,notify)=>return Err(cancel_requested()),
         };
-        if response["ok"] != true {
-            return Err(page_error(&response, "observation_failed"));
+        match response {
+            Ok(value) if value["ok"] != true => {
+                return Err(unread(page_error(&value, "observation_failed")));
+            }
+            Ok(value) if value["satisfied"] == true => return Ok(value),
+            Ok(value) => {
+                issue = value["issue"]
+                    .is_object()
+                    .then(|| reported(&value["issue"], "observation_failed"));
+            }
+            Err(outcome) => match outcome.error.as_ref().map(|error| error.code.as_str()) {
+                // This time the page gave no answer.
+                Some("observation_failed") => issue = Some(cause(outcome)),
+                // Nor was there time for one: what it said before counts.
+                Some("condition_timeout") if asked => return Err(unmet(issue)),
+                _ => return Err(outcome),
+            },
         }
-        if response["satisfied"] == true {
-            return Ok(response);
-        }
+        asked = true;
+        let poll = Duration::from_millis(context["pollIntervalMs"].as_u64().unwrap_or(100));
         tokio::select! {
-            _=tokio::time::sleep(Duration::from_millis(remaining_ms(deadline).min(context["pollIntervalMs"].as_u64().unwrap_or(100))))=>{},
-            _=notify.notified()=>return Err(WorkflowError::new("cancel_requested","waiting","Cancellation requested")),
+            _=tokio::time::sleep_until((Instant::now()+poll).min(deadline).into())=>{},
+            _=cancelled(cancel,notify)=>return Err(cancel_requested()),
         }
     }
+}
+
+/// A read that ended without the answer it was after.
+fn unread(error: WorkflowError) -> Box<ExecutionOutcome> {
+    Box::new(ExecutionOutcome::failed(error, EffectStatus::None))
+}
+
+/// A condition that was not true in time. `issue` says why it could not even
+/// be checked at the end, if that was so.
+fn unmet(issue: Option<WorkflowError>) -> Box<ExecutionOutcome> {
+    let mut message = "Condition did not become true within the remaining deadline".to_string();
+    if let Some(issue) = &issue {
+        message = format!("{message}; last check: {}", issue.message);
+    }
+    let mut error = WorkflowError::new("condition_timeout", "waiting", message);
+    error.reason = issue.map(|issue| issue.code);
+    unread(error)
 }
 
 async fn cleanup(backend: &dyn Backend, window: &str, observation_id: &str, context: &Value) {
@@ -1580,15 +1791,22 @@ pub async fn call(
                 "Capabilities accepts only an optional nonempty windowId",
             ));
         }
-        let mut capabilities = json!({"schemaVersions":[1],"modes":["strict"],"schedules":["sequential"],"ops":["click","fill","type","press","wait","query","tool"],"conditions":["element","valueEquals","textContains","attributeEquals","result","all","any"],"tools":["bridge_status","ipc_get_backend_state"],"authentication":{"required":true,"configured":manager.token.lock().unwrap_or_else(|p|p.into_inner()).is_some(),"minimumTokenBytes":32},"recovery":{"clientReconnect":true,"sameProcessContinue":"undispatched_only","restartHistory":cfg!(unix),"automaticRestartReplay":false,"unknownWriteReplay":false},"journal":{"durability":"sync_data","privateStorage":cfg!(unix),"dedupRetention":"no_eviction_until_host_archive","maxRuns":MAX_RUNS},"unsupported":["ref","parallel","arbitraryJavaScript","unknownIpc","transitionConditions","businessPersistence","automaticRollback","stabilityMs"],"coverage":{"correlation":"state_only","businessPersistence":"unobserved","dom":"light_dom","nativeInput":false},"limits":{"activeRuns":4,"queuedRuns":16,"quarantinedScopes":manager.resources.quarantined(),"maxSteps":100,"maxSpecBytes":262144,"maxDeadlineMs":300000,"retentionBudgetBytes":manager.memory.limit_bytes(),"retentionChargedBytes":manager.memory.used_bytes()}});
+        let journal = manager.journal.lock().await;
+        let notices = journal.as_ref().map(Journal::notices).unwrap_or_default();
+        drop(journal);
+        let mut capabilities = json!({"schemaVersions":[1],"modes":["strict"],"schedules":["sequential"],"ops":["click","fill","type","press","wait","query","tool"],"conditions":["element","valueEquals","textContains","attributeEquals","result","all","any"],"tools":["bridge_status","ipc_get_backend_state"],"authentication":{"required":true,"configured":manager.token.lock().unwrap_or_else(|p|p.into_inner()).is_some(),"minimumTokenBytes":32},"recovery":{"clientReconnect":true,"sameProcessContinue":"undispatched_only","restartHistory":cfg!(unix),"automaticRestartReplay":false,"unknownWriteReplay":false},"journal":{"durability":"sync_data","privateStorage":cfg!(unix),"dedupRetention":"until_journal_limit","maxRuns":MAX_RUNS,"notices":notices},"unsupported":["ref","parallel","arbitraryJavaScript","unknownIpc","transitionConditions","businessPersistence","automaticRollback","stabilityMs"],"coverage":{"correlation":"state_only","businessPersistence":"unobserved","dom":"light_dom","nativeInput":false},"limits":{"activeRuns":1,"queuedRuns":MAX_LIVE_RUNS-1,"quarantinedScopes":manager.resources.quarantined(),"maxSteps":100,"maxSpecBytes":262144,"maxDeadlineMs":300000,"retentionBudgetBytes":manager.memory.limit_bytes(),"retentionChargedBytes":manager.memory.used_bytes()}});
         capabilities["inspection"] = crate::capabilities::inspection();
         return Ok(capabilities);
     }
     let principal = manager.authorize(args)?;
-    let journal = manager.store().await?;
+    let journal = if matches!(name, "workflow_get" | "workflow_cancel") {
+        manager.readable().await?
+    } else {
+        manager.store().await?
+    };
     let principal_hash = journal
         .fingerprint(&json!({"principal":principal}))
-        .map_err(|_| error("persistence_unavailable", "Cannot read principal"))?;
+        .map_err(|error| manager.unavailable(error.message()))?;
     let backend: Arc<dyn Backend> = Arc::new(AppBackend {
         bridge: bridge.clone(),
         app: app.cloned(),
@@ -1661,7 +1879,7 @@ pub async fn call(
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| error("invalid_spec", "runId is required"))?;
-        manager.find(id, &principal_hash).await?
+        manager.find(id, &principal_hash, &journal).await?
     };
     if name == "workflow_run" {
         let until = Instant::now() + Duration::from_millis(wait_ms);
@@ -1674,21 +1892,24 @@ pub async fn call(
     }
     if name == "workflow_cancel" {
         let mut entry = run.lock().await;
-        if entry.spec.is_none() {
-            return Err(error(
-                "app_instance_changed",
-                "Historical runs are read-only after restart",
-            ));
+        if entry.spec.is_none() && !entry.finished() {
+            return Err(manager.read_only(&entry));
         }
-        if !entry.cancel.swap(true, Ordering::SeqCst) {
+        let paused = entry.report["status"] == "paused";
+        // A run that has ended stays the way it ended.
+        if (entry.executing || paused) && !entry.cancel.swap(true, Ordering::SeqCst) {
             if entry.executing {
                 entry.report["status"] = json!("cancelling");
-            } else if entry.report["status"] != "completed" {
+            } else {
                 entry.report["status"] = json!("cancelled");
+                entry.report["reason"] = json!("cancel_requested");
             }
             entry.report["cancellation"] =
                 json!({"requested":true,"inFlight":entry.executing,"rollback":false});
             let _ = manager.checkpoint(&mut entry, "cancel_requested").await;
+            if paused {
+                entry.settle();
+            }
             entry.notify.notify_waiters();
         }
     }
@@ -1697,6 +1918,14 @@ pub async fn call(
     }
     let entry = run.lock().await;
     let mut report = entry.report.clone();
+    // Time and the resource arbiter change these without an event of the run.
+    report["allowedNextActions"] = json!(entry.allowed_actions());
+    if report.get("resourceIsolation").is_some() {
+        report["resourceIsolation"] = json!(manager.isolation(&report));
+    }
+    if name == "workflow_run" && !journal.notices().is_empty() {
+        report["warnings"] = json!(journal.notices());
+    }
     let budget = entry
         .spec
         .as_ref()
@@ -1839,56 +2068,36 @@ async fn resume_run(
             return Err(error("resume_not_safe", "Run is still executing"));
         }
         if entry.spec.is_none() {
-            return Err(error(
-                "app_instance_changed",
-                "Historical run is read-only after application restart",
-            ));
+            return Err(manager.read_only(&entry));
         }
+        let safe = if intent == "continue" {
+            entry.can_continue()
+        } else {
+            entry.can_reconcile()
+        };
+        safe.map_err(|why| error("resume_not_safe", why))?;
+        entry.report["recoveryOccurred"] = json!(true);
         if intent == "continue" {
-            if entry.cancel.load(Ordering::SeqCst)
-                || entry.report["status"] != "paused"
-                || entry.report["blockedOutcome"]["execution"] != "not_dispatched"
-            {
-                return Err(error(
-                    "resume_not_safe",
-                    "Only undispatched paused steps can continue",
-                ));
-            }
-            if entry.started.elapsed().as_millis()
-                >= entry.spec.as_ref().unwrap().deadline_ms as u128
-            {
-                return Err(error(
-                    "resume_not_safe",
-                    "Original run deadline has expired",
-                ));
-            }
             entry.executing = true;
-            entry.report["recoveryOccurred"] = json!(true);
             entry.report["status"] = json!("queued");
-            if manager
-                .checkpoint(&mut entry, "continue_requested")
-                .await
-                .is_err()
-            {
-                entry.executing = false;
-                return Err(error(
-                    "persistence_unavailable",
-                    "Cannot persist continuation",
-                ));
+            // These describe the pause that ends here.
+            for field in ["reason", "blockedStep", "blockedOutcome"] {
+                put(&mut entry.report, field, None);
+            }
+            let saved = manager.checkpoint(&mut entry, "continue_requested").await;
+            drop(entry);
+            if let Err(error) = saved {
+                manager.hold(run, unsaved(error.clone())).await;
+                return Err(error);
             }
         } else {
-            entry.report["recoveryOccurred"] = json!(true);
             manager
                 .checkpoint(&mut entry, "reconciliation_requested")
                 .await?;
         }
     }
     if intent == "continue" {
-        let manager = manager.clone();
-        let next = run.clone();
-        tokio::spawn(async move {
-            manager.drive(next, backend).await;
-        });
+        manager.start(run.clone(), backend);
     } else {
         reconcile(manager, run, &*backend).await?;
     }
@@ -1903,20 +2112,15 @@ async fn reconcile(
     let (window, condition, context, results, cancel, notify) = {
         let entry = run.lock().await;
         let spec = entry.spec.as_ref().unwrap();
-        let step = spec
-            .steps
-            .get(entry.index)
-            .ok_or_else(|| error("resume_not_safe", "No blocked step to reconcile"))?;
+        entry
+            .can_reconcile()
+            .map_err(|why| error("resume_not_safe", why))?;
+        let step = &spec.steps[entry.index];
         let window = step
             .window_id
             .clone()
             .unwrap_or_else(|| spec.window_id.clone());
-        let condition = step.expect.as_ref().ok_or_else(|| {
-            error(
-                "resume_not_safe",
-                "No read-only postcondition is available; inspect diagnostics",
-            )
-        })?;
+        let condition = step.expect.as_ref().expect("checked just above");
         let condition = resolve_condition(condition, &spec.inputs, &entry.outcomes)
             .map_err(|e| serde_json::to_value(e).unwrap())?;
         let mut results = results_data(&entry.outcomes);
@@ -2015,15 +2219,6 @@ mod tests {
         assert_eq!(
             valid_token(Some("k".repeat(32)), "test").as_deref(),
             Some("k".repeat(32).as_str())
-        );
-    }
-
-    #[test]
-    fn cancelling_never_means_rollback() {
-        assert_eq!(terminal_actions("cancelled", false), vec!["get"]);
-        assert_eq!(
-            terminal_actions("paused", true),
-            vec!["get", "reconcile", "cancel"]
         );
     }
 

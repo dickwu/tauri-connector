@@ -1,9 +1,10 @@
-// Actual shipped code + browser input. These are Chromium integration tests, not native WebView tests.
+// Actual shipped code + browser input, in Chromium or, with
+// CONNECTOR_TEST_BROWSER=webkit, in WebKit; not a native WebView test.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
-const { chromium } = require('playwright');
+const browsers = require('playwright');
 const fixture = '<!doctype html><style>body{padding-top:100px}button,input,a{margin:30px;padding:20px}dialog{padding:80px}</style><button id="save" data-testid="save">Save</button><button id="other">Save</button><input id="check" type="checkbox"><a id="link" href="/changed">Go</a><form><button id="submit">Submit</button></form><input type="password" value="never-output" id="password"><script>window.counts={click:0,submit:0,change:0};document.addEventListener("click",()=>counts.click++);document.addEventListener("submit",e=>{e.preventDefault();counts.submit++});document.addEventListener("change",()=>counts.change++);</script>';
 
 // Resource accounting is test-only and installed before the shipped bootstrap.
@@ -67,16 +68,25 @@ function installResourceAccounting() {
   };
 }
 
-test('shipped picker input, lifecycle and privacy', async t => {
+// The browser comes first: if it cannot start, a server that is already open
+// would keep the failed run from ever ending.
+async function openFixture(options) {
+  const browser = await browsers[process.env.CONNECTOR_TEST_BROWSER || 'chromium'].launch({headless:true,timeout:60000});
   const server = http.createServer((req,res)=>res.end(fixture));
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  const browser = await chromium.launch({headless:true});
-  const context = await browser.newContext({hasTouch:true});
-  await context.addInitScript({content:`(${installResourceAccounting.toString()})();\n${fs.readFileSync('plugin/src/runtime/bootstrap.js','utf8')}\nwindow.__pickerTestResources.instrumentLifecycle();`});
-  const page = await context.newPage();
+  const close = async () => {await browser.close();await new Promise(resolve=>server.close(resolve));};
+  try {
+    await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
+    const context = await browser.newContext(options);
+    await context.addInitScript({content:`(${installResourceAccounting.toString()})();\n${fs.readFileSync('plugin/src/runtime/bootstrap.js','utf8')}\nwindow.__pickerTestResources.instrumentLifecycle();`});
+    return {page:await context.newPage(),url:`http://127.0.0.1:${server.address().port}/`,close};
+  } catch(error) {await close();throw error;}
+}
+
+test('shipped picker input, lifecycle and privacy', async t => {
+  const {page,url,close} = await openFixture({hasTouch:true});
   let counter=0;
-  const setup = async (html, options = {}) => {
-    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+  const setup = async (html, options = {}, address = url) => {
+    await page.goto(address);
     if(html) await page.evaluate(html=>document.body.insertAdjacentHTML('beforeend',html),html);
     await page.evaluate(fs.readFileSync('plugin/src/semantic/core.js','utf8'));
     await page.evaluate(source=>{window.pick=eval(source);},fs.readFileSync('plugin/src/picker/page.js','utf8'));
@@ -133,6 +143,20 @@ test('shipped picker input, lifecycle and privacy', async t => {
     await t.test('UP-PK025 sensitive element has no value or executable candidate',async()=>{
       await setup();await click('#password');const result=await state();assert.equal(result.status,'selected');
       assert.ok(!JSON.stringify(result).includes('never-output'));assert.deepEqual(result.selection.locatorCandidates,[]);
+    });
+    await t.test('a field whose id only sounds secret keeps its name and candidates, never its value',async()=>{
+      await setup('<input id="api-token" aria-label="API token" value="never-output" style="position:fixed;left:60px;top:350px">');
+      await click('#api-token');const {status,selection}=await state();assert.equal(status,'selected');
+      assert.equal(selection.name,'API token');
+      assert.ok(selection.locatorCandidates.some(c=>c.verified&&c.target.name==='API token'));
+      assert.ok(!JSON.stringify(selection).includes('never-output'));
+    });
+    await t.test('a page served over plain HTTP from another address has a picker too',async()=>{
+      await page.route('http://app.test/',route=>route.fulfill({contentType:'text/html',body:fixture}));
+      const started=await setup('',{},'http://app.test/');
+      assert.equal(await page.evaluate(()=>isSecureContext),false);assert.equal(started.status,'awaiting_selection');
+      await click('#save');const {status,selection}=await state();
+      assert.equal(status,'selected');assert.ok(selection.selectionId);
     });
     await t.test('UP-PK028 get freezes observation and UP-PK032 cancel preserves selected',async()=>{
       await setup();await click('#save');const first=await state();await page.evaluate(()=>pick({...pickArgs,cmd:'cancel'}));
@@ -208,6 +232,28 @@ test('shipped picker input, lifecycle and privacy', async t => {
         assert.ok(matches.every(Boolean),'candidate promoted the hit to an ancestor');
         assert.deepEqual(await page.evaluate(()=>counts),{click:0,submit:0,change:0});
       }
+    });
+    await t.test('the picture of an element ends where a container cuts it off', {timeout:60000}, async()=>{
+      // Without `frames` the page draws none and its timer runs out; with them
+      // only a frame can answer, however long it takes.
+      const place=async (html,frames=true)=>{
+        await setup(html,{timeoutMs:120000});await click('#target');
+        const {ready,rect,visiblePart}=await page.evaluate(frames=>{
+          window.setTimeout=(callback,delay,...args)=>{if(!frames)queueMicrotask(()=>callback(...args));return 0;};
+          if(!frames)window.IntersectionObserver=class{observe(){} disconnect(){}};
+          return pick({...pickArgs,cmd:'geometry'});
+        },frames);
+        assert.equal(ready,true,html);return {rect,visiblePart};
+      };
+      const container=content=>`<div style="position:fixed;left:20px;top:200px;width:200px;height:100px;overflow:hidden">${content}</div>`;
+      const row=height=>container(`<div style="height:60px"></div><div id="target" style="height:${height}px">row</div>`);
+      assert.deepEqual(await place(row(60)),{rect:{x:20,y:260,width:200,height:60},visiblePart:{x:20,y:260,width:200,height:40}});
+      assert.equal((await place(row(60),false)).visiblePart,null,'a page without frames cannot tell');
+      assert.equal((await place(row(40))).visiblePart,null,'all of the element shows');
+      const beyond='<div id="target" style="position:fixed;right:-50px;top:200px;width:200px;height:50px">edge</div>';
+      assert.equal((await place(beyond)).visiblePart,null,'the page can draw what is beyond the edge of its window');
+      const label=container('<svg style="display:block;margin-top:-10px" width="200" height="100"><text id="target" x="10" y="50">label</text></svg>');
+      assert.equal((await place(label)).visiblePart,null,'only the corner of the drawing is cut off, not its text');
     });
     await t.test('UP-PK017 synthetic pointer mismatch, multi-touch, cancel and lost capture do not select',async()=>{
       const scenarios=[
@@ -287,6 +333,76 @@ test('shipped picker input, lifecycle and privacy', async t => {
       assert.equal(await page.evaluate(()=>__CONNECTOR_SEMANTIC__.describe(document.querySelector('#long-identity')).truncated),true);
       assert.deepEqual(await page.evaluate(()=>counts),{click:0,submit:0,change:0});
     });
+    await t.test('a question is answered as soon as something happens, else after its wait',async()=>{
+      await setup();await cleanup();
+      const baseline=await page.evaluate(()=>__pickerTestResources.snapshot());
+      await page.evaluate(()=>{pickArgs.pickerId+='-waiting';pick({...pickArgs,cmd:'start',timeoutMs:20000});});
+      const ask=(cmd,after,waitMs)=>page.evaluate(async({cmd,after,waitMs})=>{
+        const asked=performance.now(),answer=await pick({...pickArgs,cmd,after,waitMs});
+        return {status:answer.status,cleanup:answer.cleanup.status,sequence:answer.sequence,tookMs:performance.now()-asked};
+      },{cmd,after,waitMs});
+      const idle=await ask('status',1,300);
+      assert.equal(idle.sequence,1);assert.ok(idle.tookMs>=290,JSON.stringify(idle));
+      const waiting=ask('status',1,15000);
+      await click('#save');
+      const selected=await waiting;
+      assert.equal(selected.status,'selected');assert.equal(selected.cleanup,'pending');assert.ok(selected.tookMs<5000,JSON.stringify(selected));
+      const cleaned=await ask('cancel',selected.sequence,15000);
+      assert.equal(cleaned.status,'selected');assert.equal(cleaned.cleanup,'confirmed');assert.ok(cleaned.tookMs<5000,JSON.stringify(cleaned));
+      // The host may have missed that answer: the same question gets it again, at once.
+      const again=await ask('cancel',selected.sequence,15000);
+      assert.deepEqual({...again,tookMs:0},{...cleaned,tookMs:0});assert.ok(again.tookMs<5000,JSON.stringify(again));
+      await page.evaluate(()=>pick({...pickArgs,cmd:'release'}));
+      assert.deepEqual(await page.evaluate(()=>__pickerTestResources.snapshot()),baseline);
+    });
+    await t.test('a key still held down is reported as such and a second cancel ends the picker',async()=>{
+      await setup();await page.keyboard.down('Shift');
+      await page.evaluate(()=>pick({...pickArgs,cmd:'cancel'}));
+      await page.waitForFunction(()=>pick({...pickArgs,cmd:'status'}).cleanup.status==='unconfirmed',null,{timeout:5000});
+      assert.equal((await state()).cleanup.heldInputs,1);
+      const refused=await page.evaluate(()=>pick({...pickArgs,pickerId:'next',cmd:'start',timeoutMs:5000}));
+      assert.equal(refused.error.code,'picker_gesture_in_progress');assert.equal(refused.cleanup.status,'confirmed');
+      assert.equal(await page.locator('[data-connector-picker-ui]').count(),0);
+      // Asking once more is not enough: the caller has to cancel again.
+      assert.equal((await page.evaluate(()=>pick({...pickArgs,cmd:'cancel'}))).cleanup.status,'unconfirmed');
+      const again=await page.evaluate(()=>pick({...pickArgs,cmd:'cancel',again:true}));
+      assert.equal(again.cleanup.status,'confirmed');assert.equal(again.cleanup.heldInputs,0);
+      await page.keyboard.up('Shift');
+    });
+    await t.test('letting go of the key confirms a cleanup that gave up on it',async()=>{
+      await setup();await page.keyboard.down('Shift');
+      await page.evaluate(()=>pick({...pickArgs,cmd:'cancel'}));
+      await page.waitForFunction(()=>pick({...pickArgs,cmd:'status'}).cleanup.status==='unconfirmed',null,{timeout:5000});
+      await page.keyboard.up('Shift');
+      assert.equal((await state()).cleanup.status,'confirmed');
+    });
+    await t.test('a key held down when the window loses the input does not delay the cleanup',async()=>{
+      await setup();await page.keyboard.down('Shift');
+      await page.evaluate(()=>window.dispatchEvent(new Event('blur')));
+      const tookMs=await page.evaluate(async()=>{
+        const cancelled=performance.now();
+        let answer=pick({...pickArgs,cmd:'cancel'});
+        while(answer.cleanup.status==='pending')answer=await pick({...pickArgs,cmd:'status',after:answer.sequence,waitMs:5000});
+        return answer.cleanup.status==='confirmed'?performance.now()-cancelled:answer;
+      });
+      assert.ok(tookMs<1500,`the quiet time is 450 ms, the cleanup took ${JSON.stringify(tookMs)}`);
+      await page.keyboard.up('Shift');
+    });
+    await t.test('a start replaces a picker its host gave up on and stays closed if it was cancelled first',async()=>{
+      const abandoned=await setup();
+      const next=await page.evaluate(()=>pick({...pickArgs,pickerId:'next',cmd:'start',timeoutMs:5000}));
+      assert.equal(next.pickerId,'next');assert.equal(next.status,'awaiting_selection');
+      assert.equal(await page.locator('[data-connector-picker-ui]').count(),1);
+      assert.equal((await state()).error.code,'picker_not_found',abandoned.pickerId);
+      await page.evaluate(()=>{pickArgs.pickerId='next';});await cleanup();
+      const late=await page.evaluate(()=>{
+        const late={...pickArgs,pickerId:'late'};
+        return [pick({...late,cmd:'cancel'}),pick({...late,cmd:'start',timeoutMs:5000})];
+      });
+      assert.equal(late[0].error.code,'picker_not_found');
+      assert.equal(late[1].error.code,'cancelled');assert.equal(late[1].cleanup.status,'confirmed');
+      assert.equal(await page.locator('[data-connector-picker-ui]').count(),0);
+    });
     await t.test('UP-PK029 100 start/cancel cycles return real resources to baseline', {timeout:80000}, async()=>{
       await setup();await cleanup();
       const result=await page.evaluate(async()=>{
@@ -317,18 +433,13 @@ test('shipped picker input, lifecycle and privacy', async t => {
       assert.equal(result.guard.active,false);assert.equal(result.guard.draining,false);assert.equal(result.guard.heldInputs,0);
       assert.deepEqual(await page.evaluate(()=>counts),{click:0,submit:0,change:0});
     });
-  } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}
+  } finally {await close();}
 });
 
 test('picker selected-reference retention', async t => {
-  const server=http.createServer((req,res)=>res.end(fixture));
-  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  const browser=await chromium.launch({headless:true});
-  const context=await browser.newContext();
-  await context.addInitScript({content:`(${installResourceAccounting.toString()})();\n${fs.readFileSync('plugin/src/runtime/bootstrap.js','utf8')}\nwindow.__pickerTestResources.instrumentLifecycle();`});
-  const page=await context.newPage();let counter=0;
+  const {page,url,close}=await openFixture();let counter=0;
   const start=async()=>{
-    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.goto(url);
     await page.evaluate(fs.readFileSync('plugin/src/semantic/core.js','utf8'));
     await page.evaluate(source=>{window.pick=eval(source);},fs.readFileSync('plugin/src/picker/page.js','utf8'));
     // Warm Playwright's lazily installed query/input helpers before accounting.
@@ -375,5 +486,5 @@ test('picker selected-reference retention', async t => {
         assert.equal(after.report.status,'selected');assert.deepEqual(after.report.selection,selected.selection);
       }
     });
-  } finally {await browser.close();await new Promise(resolve=>server.close(resolve));}
+  } finally {await close();}
 });

@@ -1,6 +1,6 @@
 //! CLI-only formatting and clap adapters; all session state belongs to the application.
 use clap::{Args, Subcommand};
-use connector_client::ConnectorClient;
+use connector_client::{ConnectorClient, ConnectorError};
 use serde_json::{json, Value};
 
 #[derive(Debug, Args)]
@@ -15,6 +15,7 @@ pub struct PickerStart {
     /// Skip screenshot capture entirely.
     #[arg(long)]
     pub no_screenshot: bool,
+    /// Where the screenshot comes from, as with `screenshot --source`.
     #[arg(long,value_parser=["auto","webview_native","window_native","dom_rendering"],conflicts_with="no_screenshot")]
     pub screenshot_source: Option<String>,
 }
@@ -57,7 +58,8 @@ impl PickerStart {
         args
     }
 }
-pub async fn picker(client: &ConnectorClient, args: Value) -> Result<(), String> {
+/// Returns the exit code: 2 while the selection is still open.
+pub async fn picker(client: &ConnectorClient, args: Value) -> Result<i32, String> {
     let request =
         connector_client::inspection::PickerRequest::parse(&args).map_err(|e| e.to_string())?;
     if let Some(key) = &request.request_key {
@@ -66,27 +68,37 @@ pub async fn picker(client: &ConnectorClient, args: Value) -> Result<(), String>
     let report = match client.inspect("webview_select_element", &args).await {
         Ok(report) => report,
         Err(error) => {
-            let report = serde_json::from_str::<Value>(&error)
-                .unwrap_or_else(|_| json!({"status":"failed","error":error}));
-            print_json(&report);
+            print_json(&picker_failure(&error));
             return Err(error);
         }
     };
     if let Some(id) = report.get("pickerId").and_then(Value::as_str) {
         eprintln!("pickerId: {id}");
     }
-    let code = connector_client::inspection::picker_exit_code(&report, request.action == "cancel");
     print_json(&report);
-    if code != 0 {
-        std::process::exit(code);
-    }
-    Ok(())
+    let cancel = request.action == "cancel";
+    Ok(connector_client::inspection::picker_exit_code(
+        &report, cancel,
+    ))
 }
+
+/// A failed picker call as JSON for stdout, with its `code` on top.
+fn picker_failure(error: &str) -> Value {
+    let mut report = serde_json::from_str::<Value>(error)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({"status":"failed","error":error}));
+    if report["code"].is_null() {
+        report["code"] = json!(ConnectorError::parse(error).code());
+    }
+    report
+}
+
 pub async fn lifecycle(
     client: &ConnectorClient,
     command: PickerCommand,
     window: &str,
-) -> Result<(), String> {
+) -> Result<i32, String> {
     let args = match command {
         PickerCommand::Start(start) => start.args(window, false),
         PickerCommand::Get { picker_id, wait_ms } => {
@@ -107,8 +119,8 @@ pub enum CaptureCommand {
         argument_policy: String,
         #[arg(long)]
         follow_pages: bool,
-        #[arg(long, value_delimiter = ',')]
-        commands: Vec<String>,
+        #[arg(long, value_parser = crate::args::names())]
+        commands: Vec<Vec<String>>,
     },
     Status {
         capture_session_id: String,
@@ -146,7 +158,7 @@ pub async fn capture(
         } => {
             let mut options = json!({"resultPolicy":result_policy,"argumentPolicy":argument_policy,"followPages":follow_pages});
             if !commands.is_empty() {
-                options["commands"] = json!(commands);
+                options["commands"] = json!(commands.concat());
             }
             json!({"action":"start","windowId":window,"options":options})
         }
@@ -207,7 +219,8 @@ fn print_json(value: &Value) {
 
 #[derive(Debug, Default, Args)]
 pub struct ScreenshotOptions {
-    /// Explicit protected screenshot source. Only auto permits fallback.
+    /// Take the picture from this source only; auto may fall back to another.
+    /// window_native is not available on Windows.
     #[arg(long,value_parser=["auto","webview_native","window_native","dom_rendering"])]
     pub source: Option<String>,
     /// Strict structured locator JSON; conflicts with --selector.
@@ -218,191 +231,21 @@ pub struct ScreenshotOptions {
     /// Requires host permission; passive host policy rejects this preparation request.
     #[arg(long)]
     pub allow_window_preparation: bool,
-    /// Unminimize, show and focus the window before a protected capture.
-    /// A hidden page renders no frames, so capture otherwise fails with
-    /// window_not_visible. Off by default: capture never moves windows.
+    /// Unminimize, show and focus the window first. A hidden page renders no
+    /// frames, so capture otherwise fails with window_not_visible. Off by
+    /// default: capture never moves windows.
     #[arg(long)]
     pub bring_to_front: bool,
 }
 impl ScreenshotOptions {
-    pub fn is_rich(&self) -> bool {
+    /// Only the protected pipeline knows these flags, so nothing else may take
+    /// the picture. `--bring-to-front` is a step before it and goes with both.
+    pub fn protected_only(&self) -> bool {
         self.source.is_some()
             || self.target.is_some()
             || self.redaction.is_some()
             || self.allow_window_preparation
-            || self.bring_to_front
     }
-    pub fn add_args(&self, args: &mut Value) -> Result<(), String> {
-        if let Some(source) = &self.source {
-            args["source"] = json!(source);
-        }
-        if let Some(target) = &self.target {
-            args["target"] = serde_json::from_str(target)
-                .map_err(|_| "invalid_arguments: --target must be structured locator JSON")?;
-        }
-        if let Some(redaction) = &self.redaction {
-            args["redaction"] = json!(redaction);
-        }
-        args["allowWindowPreparation"] = json!(self.allow_window_preparation);
-        if self.bring_to_front {
-            args["bringToFront"] = json!(true);
-        }
-        Ok(())
-    }
-}
-/// A CLI export failure in the same JSON shape as plugin errors, so
-/// `Error: {...}` parses the same way for every screenshot failure.
-fn export_failure(code: &str, path: &str, message: String) -> String {
-    json!({
-        "code": code,
-        "message": message,
-        "stage": "export",
-        "path": path,
-    })
-    .to_string()
-}
-
-fn write_export(path: &str, bytes: &[u8], overwrite: bool) -> Result<(), String> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true);
-    if overwrite {
-        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(export_failure(
-                "export_refused",
-                path,
-                format!("refusing screenshot export through symlink {path}"),
-            ));
-        }
-        options.create(true).truncate(true);
-    } else {
-        options.create_new(true);
-    }
-    if let Some(parent) = std::path::Path::new(path)
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-    {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            export_failure(
-                "export_failed",
-                path,
-                format!("cannot create {}: {e}", parent.display()),
-            )
-        })?;
-    }
-    // Default umask permissions: a screenshot is a debug artifact the user
-    // opens in other tools, not a secret (redaction already ran).
-    let mut file = options.open(path).map_err(|e| export_error(path, &e))?;
-    use std::io::Write;
-    file.write_all(bytes).map_err(|e| {
-        export_failure(
-            "export_failed",
-            path,
-            format!("capture succeeded but explicit export failed: {e}"),
-        )
-    })
-}
-
-fn export_error(path: &str, error: &std::io::Error) -> String {
-    if error.kind() == std::io::ErrorKind::AlreadyExists {
-        output_exists(path)
-    } else {
-        export_failure(
-            "export_failed",
-            path,
-            format!("capture succeeded but explicit export failed: {error}"),
-        )
-    }
-}
-
-fn output_exists(path: &str) -> String {
-    export_failure(
-        "output_exists",
-        path,
-        format!("{path} already exists; pass --overwrite to replace it"),
-    )
-}
-
-/// Where a source/target screenshot is written: `--output`, else a fresh
-/// name in `--output-dir`, else nowhere (metadata only).
-pub(crate) fn screenshot_export_path(
-    output: Option<&str>,
-    output_dir: Option<&std::path::Path>,
-    format: &str,
-    name_hint: Option<&str>,
-    instance: Option<&connector_client::discovery::ConnectorInstance>,
-) -> Result<Option<String>, String> {
-    let path = match (output, output_dir) {
-        (Some(output), _) => crate::commands::resolve_screenshot_path(
-            Some(output),
-            None,
-            format,
-            name_hint,
-            None,
-            instance,
-        )?,
-        (None, Some(dir)) => crate::commands::resolve_screenshot_path(
-            None,
-            Some(dir),
-            format,
-            name_hint,
-            None,
-            instance,
-        )?,
-        (None, None) => return Ok(None),
-    };
-    Ok(Some(path.to_string_lossy().into_owned()))
-}
-
-pub async fn screenshot(
-    client: &ConnectorClient,
-    args: Value,
-    output: Option<&str>,
-    overwrite: bool,
-    resolved: Option<&connector_client::discovery::ResolvedConnection>,
-) -> Result<(), String> {
-    // Refuse before capturing: nothing to retake when the file exists.
-    if let Some(path) = output.filter(|path| !overwrite && std::path::Path::new(path).exists()) {
-        return Err(output_exists(path));
-    }
-    let mut args = args;
-    args["includeImage"] = json!(output.is_some());
-    let report = crate::commands::capture_screenshot(client, &args, resolved).await?;
-    let existed = output.is_some_and(|path| std::path::Path::new(path).exists());
-    let (bytes, artifact) = match output {
-        Some(path) => {
-            let encoded = report
-                .get("base64")
-                .and_then(Value::as_str)
-                .ok_or("captured image unavailable for explicit export")?;
-            let bytes = crate::commands::b64_decode(encoded)?;
-            write_export(path, &bytes, overwrite)?;
-            let written = crate::commands::ArtifactWrite {
-                path: path.into(),
-                requested_path: path.into(),
-                resolved_from_collision: false,
-                overwrote: existed && overwrite,
-            };
-            let format = args["format"].as_str().unwrap_or("png");
-            let artifact =
-                crate::commands::screenshot_artifact(&report, &written, &bytes, format, resolved);
-            crate::commands::record_screenshot_artifact(resolved, &artifact)?;
-            (Some(bytes), Some(artifact))
-        }
-        None => (None, None),
-    };
-    if let Some(warnings) = report.get("warnings") {
-        for message in crate::commands::screenshot_warning_messages(warnings) {
-            eprintln!("warning: {message}");
-        }
-    }
-    print_json(&crate::commands::source_screenshot_output(
-        report,
-        output,
-        bytes.as_deref(),
-        existed && overwrite,
-        artifact,
-    ));
-    Ok(())
 }
 
 #[cfg(test)]
@@ -414,75 +257,6 @@ mod cursor_contract_tests {
     struct QueryCli {
         #[command(flatten)]
         query: Query,
-    }
-
-    #[test]
-    fn an_output_dir_without_a_path_still_names_a_file_there() {
-        // 0.17.6: `screenshot --source ... --output-dir DIR --name-hint X`
-        // with no path saved nothing.
-        let path = screenshot_export_path(
-            None,
-            Some(std::path::Path::new("/tmp/shots")),
-            "png",
-            Some("login"),
-            None,
-        )
-        .unwrap()
-        .unwrap();
-        assert!(path.starts_with("/tmp/shots/"), "{path}");
-        assert!(path.contains("-login-") && path.ends_with(".png"), "{path}");
-        assert_eq!(
-            screenshot_export_path(
-                Some("/tmp/a.png"),
-                Some(std::path::Path::new("/x")),
-                "png",
-                None,
-                None
-            )
-            .unwrap(),
-            Some("/tmp/a.png".into())
-        );
-        assert_eq!(
-            screenshot_export_path(None, None, "png", None, None).unwrap(),
-            None
-        );
-    }
-
-    #[test]
-    fn an_existing_export_path_names_the_overwrite_flag() {
-        let exists = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
-        let message = export_error("/tmp/shot.png", &exists);
-        assert!(message.contains("/tmp/shot.png already exists"));
-        assert!(message.contains("pass --overwrite"));
-        // 0.17.6: a plain-text error, unlike every other screenshot failure.
-        let parsed: Value = serde_json::from_str(&message).unwrap();
-        assert_eq!(parsed["code"], "output_exists");
-        assert_eq!(parsed["stage"], "export");
-        let other = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        assert!(!export_error("/tmp/shot.png", &other).contains("--overwrite"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn screenshot_exports_are_readable_like_other_user_files() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("connector-export-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("shot.png");
-        let _ = std::fs::remove_file(&path);
-        let path = path.to_str().unwrap().to_owned();
-        write_export(&path, b"png", false).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_ne!(mode, 0o600, "exports follow the umask, not owner-only");
-        let refused = write_export(&path, b"png", false).unwrap_err();
-        assert!(refused.contains("pass --overwrite"));
-        assert_eq!(
-            serde_json::from_str::<Value>(&refused).unwrap()["code"],
-            "output_exists"
-        );
-        write_export(&path, b"png2", true).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"png2");
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

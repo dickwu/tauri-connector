@@ -1,280 +1,145 @@
-# Upgrade an existing app and run a smoke test
+# Upgrade an existing app and test it
 
-Use this guide when a user asks to install or upgrade the connector in an existing Tauri application and verify it. An upgrade/test request does not imply releasing that application or submitting its business forms. Preserve the user's requested test path when they specify one.
+For an app that already has the connector: change its version, check that the running app really has it, and run one harmless flow. This does not include releasing the app or sending its real forms. If the user asked for a certain test, do that one.
 
-## Choose the app and scope the upgrade
+## Upgrade
 
-1. Read the target application's local instructions, Cargo manifest, feature gates, Tauri config and launch scripts. Record its uncommitted changes and existing lockfile before changing dependencies.
-2. Check `tauri-connector --version`, `tauri-connector update --check` and the plugin's published stable version. Updating the CLI does not update a plugin already compiled into an app.
-3. Change the existing `tauri-plugin-connector` requirement to the selected compatible release. Preserve the existing optional feature name and dependency pins. For crates.io 0.17.12, use one shared `--precise` for the two packages:
+1. Read the app's own instructions, its `Cargo.toml`, features, Tauri configuration and start scripts. Note the uncommitted changes and keep a copy of the lockfile.
+2. Compare the versions: `tauri-connector status` shows the plugin in the running app, `tauri-connector update --check` the newest release. A new CLI does not change a plugin that is already compiled into an app.
+3. Raise the version of `tauri-plugin-connector` in the app's `Cargo.toml`. Keep the feature name and all other pins. Then update only the two connector crates, with one `--precise` for both:
 
    ```bash
-   cargo update --manifest-path src-tauri/Cargo.toml -p tauri-plugin-connector -p connector-client --precise 0.17.12
-   cargo tree --manifest-path src-tauri/Cargo.toml --locked --features connector -i tauri-plugin-connector
+   cargo update --manifest-path src-tauri/Cargo.toml -p tauri-plugin-connector -p connector-client --precise 0.18.0
+   cargo tree --manifest-path src-tauri/Cargo.toml --locked --features dev-connector -i tauri-plugin-connector
    ```
 
-   Cargo 1.99.1 accepts multiple `-p` selectors with a **single** `--precise 0.17.12`; repeating `--precise` is rejected. A real registry consumer upgrade from 0.17.7 to 0.17.8 changed only those two package records, retaining deliberately stale `cc` and `mime` versions (see `docs/upgrade-evidence/0.17.9-focused-update.json`). Do not add `--recursive` or run a bare `cargo update`. New requirements can still necessitate transitive changes: compare the complete lockfile with its pre-upgrade copy, preserve pre-existing edits, and investigate any unrelated diff rather than blindly deleting lockfile entries. This is a focused update, not a universal promise that Cargo will never change another package.
+   Do not run a bare `cargo update`, and do not add `--recursive`. A new version can still need other changes, so compare the lockfile with your copy and look into anything unexpected.
 
-   **0.17.11 and later require Tauri 2.13** (`tauri` >= 2.13.0, `tauri-plugin` build crate 2.8; on Linux `webkit2gtk` 3 / gtk-rs 0.22). It is the first release that resolves in an app already on Tauri 2.13 (0.17.10 fails there with a `links = "web_kit2"` conflict between `webkit2gtk-sys` 2 and 3). If the app's lockfile is still on Tauri 2.12 and the focused command above reports a conflict on `tauri`, `tauri-utils` or `webkit2gtk-sys`, move the Tauri crates in the same command, adding any other `tauri-plugin-*` the app uses, and raise a `tauri = "2.12"`-style requirement first if it pins `~2.12`/`=2.12`:
+   **0.17.11 and newer need Tauri 2.13** (on Linux `webkit2gtk` 3). If the command reports a conflict on `tauri`, `tauri-utils` or `webkit2gtk-sys`, move the Tauri crates too, with any other `tauri-plugin-*` that the app uses. Raise a `tauri = "~2.12"` or `"=2.12"` requirement first:
 
    ```bash
    cargo update --manifest-path src-tauri/Cargo.toml -p tauri -p tauri-build -p tauri-plugin-connector -p connector-client
    ```
 
-   Review the lockfile diff: this is a Tauri minor upgrade, not a connector-only change.
+   This is an upgrade of Tauri, not only of the connector: say so to the user.
 
-   For a **git dependency on main**, omit the registry version selector:
+   For a git dependency leave `--precise` out; the command then takes the newest commit of the branch. For a path dependency update that checkout.
+4. Update the rest as well, but never without the plugin: the new CLI and MCP server cannot do everything with an app whose plugin is older.
+   - The CLI and the standalone MCP server: `brew update && brew upgrade tauri-connector`, or `cargo install connector-cli connector-mcp-server --locked`. `tauri-connector update` replaces only the CLI.
+   - This skill: `npx skills add dickwu/tauri-connector` in the project, or with `-g` if it is installed in the home folder. It replaces the installed copy and its scripts. Without `-g`, a copy in the home folder stays as it is.
 
-   ```bash
-   cargo update --manifest-path src-tauri/Cargo.toml -p tauri-plugin-connector -p connector-client
-   ```
+   Then run `tauri-connector doctor --no-runtime`. It lists old copies of the skill with the command that replaces them. After 0.17.12 or older it can ask for two more repairs: `"type": "http"` in an MCP entry that has a `url`, and `tauri-connector hook install` once more, because the hook entry of those versions never ran.
+5. Rebuild and restart the app. Until then the old plugin runs.
 
-   That moves both crates to the branch's latest commit; `--precise <version>` is not a git revision. Path dependencies require updating their checkout. `status` and `doctor` print a source-specific hint. `connector` is an example existing feature; use the app's actual feature name. Rebuild and restart after either update.
-4. Run `tauri-connector doctor --no-runtime` for configuration checks. Rebuild and restart the app before claiming the running plugin has changed. Do not run a release/deployment script merely to test compilation.
+## Keep the test away from other work
 
-## Isolate a test from other work
+Look for running apps, dev servers and builds first. Two checkouts can share one `target/` directory through a symlink, so compare real paths.
 
-Inspect active app, dev-server and release processes before launching. Resolve physical paths: different Git checkouts can symlink `src-tauri/target` to the same directory. Separate checkout names alone do not establish isolation.
+If another build uses the same files:
 
-When a build or release owns shared artifacts:
+- Set a new `CARGO_TARGET_DIR` for the test. Do not clean the shared one.
+- Check that the frontend's output and cache are separate too. Read the dev script: some also pull from git or synchronise packages. In that case start the frontend yourself and empty Tauri's `build.beforeDevCommand`.
+- Put a unique `identifier`, the `build.devUrl` of your test server, an empty `build.beforeDevCommand` and a visible window into a temporary file for `tauri dev --config`. A different identifier separates the data that the app stores through Tauri's data directory, but not a database or an account with a fixed address.
 
-- Set a fresh `CARGO_TARGET_DIR` for the test. Do not clean, copy over or rebuild into the active target directory.
-- Verify that frontend output/cache directories are separate too. Read the development script: some start package synchronizers or background Git pulls. If that would affect unrelated work, start the frontend directly and override Tauri's `build.beforeDevCommand` so it cannot invoke that script indirectly.
-- A temporary Tauri `--config` file can set a unique application `identifier`, the test server's actual `build.devUrl`, an empty `build.beforeDevCommand`, and a visible test window. Keep the application's normal config and feature gates intact.
-- A distinct identifier isolates state that the app stores through Tauri's application-data path. Inspect any hardcoded storage, authentication or background connections separately; the identifier does not sandbox arbitrary application code.
-
-For a Next.js app whose scripts support this arrangement, the launch shape is:
+For a Next.js app, for example:
 
 ```bash
-# Start the frontend on a verified free port; do not assume its usual port is free.
 bun --bun next dev --turbopack --hostname 127.0.0.1 --port <free-port>
-
-# In the test host environment, with the prepared temporary config:
-CARGO_TARGET_DIR=<fresh-test-target> bun run tauri dev --no-watch --config <temporary-config.json> -- --locked
+CARGO_TARGET_DIR=<new-directory> bun run tauri dev --no-watch --config <temporary-config.json> --features dev-connector -- --locked
 ```
 
-Use the project's actual frontend command and inspect local `tauri dev --help` before adapting flags. Preserve launcher/process handles so cleanup can stop only this test's processes. Do not stop another app or release just to make a preferred port available.
+Remember which processes you started, and stop only those at the end.
 
-## Bind to the process you actually launched
+## Make sure you test the right process
 
-Use the new process's startup output or fresh `.connector.json`. The PID file is normally in the executable's target parent (`<target>/.connector.json`), including a custom `CARGO_TARGET_DIR`; use the recorded path rather than assuming `target/debug`.
+`tauri-connector status` lists the running apps. Compare `pid` and the executable with the process you started: two instances of an app can have the same identifier. The app writes its ports into `.connector.json` in the `target/` directory of its build, also with a custom `CARGO_TARGET_DIR`. If another running app already uses that file, the name is `.connector-<pid>.json`. Do not delete the file of another process.
 
-Verify `pid`, `exe`, `app_id`, `started_at`, `ws_port` and `mcp_port` against the test launch. A stale PID file or an occupied port does not identify the desired app. Do not delete another process's discovery file.
-
-Use the embedded MCP endpoint only after matching it to that process. Otherwise target the verified WS port explicitly:
+With several apps, name the port:
 
 ```bash
-tauri-connector --host 127.0.0.1 --port <verified-ws-port> state
-tauri-connector --host 127.0.0.1 --port <verified-ws-port> windows
-tauri-connector --host 127.0.0.1 --port <verified-ws-port> --window-id main bridge
-tauri-connector --host 127.0.0.1 --port <verified-ws-port> workflow capabilities
+tauri-connector --port <ws-port> state                   # app, versions, windows
+tauri-connector --port <ws-port> bridge                  # does the page answer?
+tauri-connector --port <ws-port> workflow capabilities
 ```
 
-Confirm the intended window and frontend URL. Two instances may share a normal app identifier, so also match the PID and executable. CLI auto-discovery can use `TAURI_CONNECTOR_PID_FILE`; explicit ports remain useful when several apps are running.
+The embedded MCP server has a port of its own, `mcp_port` in the same file.
 
-## Authenticate without storing the credential in the test
+## The token
 
-Generate an ephemeral `TAURI_CONNECTOR_WORKFLOW_TOKEN` with at least 32 bytes and pass the same value privately to the app and test client. Configure it before launching the host. Do not print it, place it in the workflow spec, pass it as a process argument, or save it in a checked-in config/report.
+Workflows need `TAURI_CONNECTOR_WORKFLOW_TOKEN` in the app and in the client ([SETUP.md](../SETUP.md), Step 6b). Generate a new one for the test and set it before you start the app. Do not print it, and do not write it into the spec, a command line, a file in the repository or a report. `workflow capabilities` must show `authentication.configured: true`.
 
-Capabilities must report workflow protocol support and `authentication.configured: true`. This proves a host token is configured; successful authenticated `workflow_run`/`get` proves the client supplied the matching value.
+## A harmless flow
 
-## Exercise a bounded local flow
+Use an action that changes nothing important, or a separate test form. If there is none, add a small panel to the page with `webview_execute_js`: a labelled text field, a button and an output element. The button copies the text into the output's `data-value` and counts its clicks in the panel's `data-clicks`, starting at `"0"`. It must not call the app's own code. Remove the panel afterwards.
 
-Choose a benign existing UI action or a clearly isolated test form. If no safe business fixture exists, a temporary DOM panel in the actual WebView can contain a labelled textarea, a check button and an output element. Its check handler copies the input into the output's `data-value` attribute and increments the panel's `data-clicks` attribute from `"0"`; it must not call business APIs or attach to an existing submit handler.
+Such a panel tests the connector in the real WebView. It does not test the app's own forms or its backend; for that use the real form with a separate database.
 
-Use a unique scope and test IDs such as `connector-smoke-panel`, `connector-smoke-input`, `connector-smoke-check` and `connector-smoke-output`. Remove the panel after testing. This tests the connector's real WebView path but does not prove the application's React-controlled form submission or backend behavior; use the actual controlled component and an isolated backend fixture when those are the requested claims.
-
-A useful single workflow is:
-
-1. Wait until the unique panel is visible.
-2. Fill the scoped input from `inputs`; verify the resulting value.
-3. Click the scoped local check button once; wait for its explicit output condition.
-4. Query the output value and pass it into a `result` condition.
-5. Query the local click counter and require `"1"` in the final `goal`.
-
-Include quotes, a backslash, a newline and Unicode in the test value. Use `schemaVersion: 1`, a fresh `runKey` and an explicit `goal`. The [MCP reference](mcp-tools.md) defines the expression and condition shapes.
+The example below waits for the panel, fills the field, clicks the button once, reads the output and the counter, and checks both. The text has quotes, a backslash, a line break and Unicode on purpose.
 
 ### Example workflow
 
-A complete five-step spec for the isolated local form described in this guide. Create that fixture first; these test IDs must not address business controls. Use a new `runKey` for a new test and retain it unchanged for a lost-response retry.
+Create the panel first. The test ids must not exist elsewhere in the app. Use a new `runKey` for each new test, and the same one if you repeat a call whose answer was lost.
 
 ```json
 {
   "schemaVersion": 1,
   "runKey": "isolated-smoke-unique-001",
   "deadlineMs": 30000,
-  "inputs": {
-    "message": "Connector \"smoke\" \\ path\n中文 ${literal}"
-  },
+  "inputs": {"message": "Connector \"smoke\" \\ path\n中文 ${literal}"},
   "steps": [
     {
       "id": "ready",
       "op": "wait",
-      "condition": {
-        "kind": "element",
-        "target": {
-          "by": "testId",
-          "value": "connector-smoke-panel"
-        },
-        "state": "visible"
-      }
+      "condition": {"kind": "element", "target": {"by": "testId", "value": "connector-smoke-panel"}, "state": "visible"}
     },
     {
       "id": "fill",
       "op": "fill",
-      "target": {
-        "by": "testId",
-        "value": "connector-smoke-input",
-        "scope": {
-          "by": "testId",
-          "value": "connector-smoke-panel"
-        }
-      },
-      "value": {
-        "fromInput": {
-          "key": "message"
-        }
-      },
-      "expect": {
-        "kind": "valueEquals",
-        "target": {
-          "by": "testId",
-          "value": "connector-smoke-input",
-          "scope": {
-            "by": "testId",
-            "value": "connector-smoke-panel"
-          }
-        },
-        "expected": {
-          "fromInput": {
-            "key": "message"
-          }
-        }
-      }
+      "target": {"by": "testId", "value": "connector-smoke-input", "scope": {"by": "testId", "value": "connector-smoke-panel"}},
+      "value": {"fromInput": {"key": "message"}},
+      "expect": {"kind": "valueEquals", "target": {"by": "testId", "value": "connector-smoke-input", "scope": {"by": "testId", "value": "connector-smoke-panel"}}, "expected": {"fromInput": {"key": "message"}}}
     },
     {
       "id": "check",
       "op": "click",
-      "target": {
-        "by": "testId",
-        "value": "connector-smoke-check",
-        "scope": {
-          "by": "testId",
-          "value": "connector-smoke-panel"
-        }
-      },
-      "expect": {
-        "kind": "attributeEquals",
-        "target": {
-          "by": "testId",
-          "value": "connector-smoke-output",
-          "scope": {
-            "by": "testId",
-            "value": "connector-smoke-panel"
-          }
-        },
-        "name": "data-value",
-        "expected": {
-          "fromInput": {
-            "key": "message"
-          }
-        }
-      }
+      "target": {"by": "testId", "value": "connector-smoke-check", "scope": {"by": "testId", "value": "connector-smoke-panel"}},
+      "expect": {"kind": "attributeEquals", "target": {"by": "testId", "value": "connector-smoke-output", "scope": {"by": "testId", "value": "connector-smoke-panel"}}, "name": "data-value", "expected": {"fromInput": {"key": "message"}}}
     },
     {
       "id": "read",
       "op": "query",
-      "target": {
-        "by": "testId",
-        "value": "connector-smoke-output",
-        "scope": {
-          "by": "testId",
-          "value": "connector-smoke-panel"
-        }
-      },
-      "query": {
-        "kind": "attribute",
-        "name": "data-value"
-      },
-      "expect": {
-        "kind": "result",
-        "stepId": "read",
-        "pointer": "/value",
-        "operator": "eq",
-        "expected": {
-          "fromInput": {
-            "key": "message"
-          }
-        }
-      }
+      "target": {"by": "testId", "value": "connector-smoke-output", "scope": {"by": "testId", "value": "connector-smoke-panel"}},
+      "query": {"kind": "attribute", "name": "data-value"},
+      "expect": {"kind": "result", "stepId": "read", "pointer": "/value", "operator": "eq", "expected": {"fromInput": {"key": "message"}}}
     },
     {
       "id": "count",
       "op": "query",
-      "target": {
-        "by": "testId",
-        "value": "connector-smoke-panel"
-      },
-      "query": {
-        "kind": "attribute",
-        "name": "data-clicks"
-      },
-      "expect": {
-        "kind": "result",
-        "stepId": "count",
-        "pointer": "/value",
-        "operator": "eq",
-        "expected": "1"
-      }
+      "target": {"by": "testId", "value": "connector-smoke-panel"},
+      "query": {"kind": "attribute", "name": "data-clicks"},
+      "expect": {"kind": "result", "stepId": "count", "pointer": "/value", "operator": "eq", "expected": "1"}
     }
   ],
   "goal": {
     "kind": "all",
     "conditions": [
-      {
-        "kind": "result",
-        "stepId": "read",
-        "pointer": "/value",
-        "operator": "eq",
-        "expected": {
-          "fromInput": {
-            "key": "message"
-          }
-        }
-      },
-      {
-        "kind": "result",
-        "stepId": "count",
-        "pointer": "/value",
-        "operator": "eq",
-        "expected": "1"
-      }
+      {"kind": "result", "stepId": "read", "pointer": "/value", "operator": "eq", "expected": {"fromInput": {"key": "message"}}},
+      {"kind": "result", "stepId": "count", "pointer": "/value", "operator": "eq", "expected": "1"}
     ]
   }
 }
 ```
 
-After success, resubmit the identical spec once with the same key. Verify that the returned `runId` is unchanged and independently inspect the counter: it must still be one. Do not repeat a real business write to test deduplication.
+Then send the same spec again with the same key. You must get the same `runId`, and the counter must still be 1. Never test this with a real write.
 
-Required pass evidence: `status: completed`, `goalStatus: passed`, the expected completed-step count, exact input round-trip and the independent side-effect count. Save compact redacted reports; do not infer correctness merely from a successful transport response.
+The test passed if `status` is `completed`, `goalStatus` is `passed`, and all steps are completed. The report shows the text and the counter as `[redacted]`, because it hides the values of a spec. That the text came back unchanged and the counter is 1 is proved by `verification: passed` of the steps `read` and `count`. If the outcome is unknown, read `workflow get` and its `allowedNextActions`. Do not force the write through with a new key.
 
-If an outcome is unknown, inspect `get`, `allowedNextActions` and available reconciliation. Do not reset the journal, remove quarantine or create a fresh key to force the same write through.
+## Finish
 
-## Finish and report the actual boundary
+- Remove the panel and stop the processes you started, also the dev server.
+- Check that `Cargo.toml` and the lockfile contain only the intended changes.
+- Report the connector version, what you built and checked, which app and window you tested, the result of the workflow, and what you did not test. A test on macOS says nothing about Windows or Linux. Workflows do not run on Windows (`persistence_unavailable`); use single commands there.
 
-- Remove the temporary UI and stop the processes started for this test, including their dev server. Preserve other processes and the user's working changes.
-- Confirm the manifest/lockfile delta contains the intended dependency upgrade and necessary transitive changes. Keep the test credential out of source and artifacts.
-- Report the dependency version, build/config/type checks actually run, tested application/window, workflow and goal verdicts, duplicate-submit count and cleanup. Distinguish configuration checks, mock tests, real WebView tests and backend persistence evidence.
+## Inspection tools
 
-A macOS WebView pass does not certify Windows/Linux, every application flow, or a production deployment. Workflow v1 currently refuses durable persistence without supported Unix private-file guarantees; capability errors must not be bypassed by silently switching the requested test to another execution path.
-
-
-## Inspection upgrade and verification layers
-
-After rebuilding, check `bridge_status.inspectionProtocolVersion` and authenticate `app_identity` before using rich inspection tools. A missing inspection protocol is an explicit unsupported result; do not install arbitrary helper text to emulate it. Bind a returned picker or capture session to its stored application/window/page identity across CLI, WS and both MCP adapters.
-
-Use the repository's isolated fixture with `npm ci`, `npm run fixture:prepare` and `cargo build --locked --manifest-path examples/workflow-fixture/Cargo.toml --target-dir target`. Test dependencies are pinned in the root npm lockfile and fixture Rust dependencies in its Cargo.lock. Browser tests use the actual shipped JavaScript with locked Playwright and React; no external workspace path or CDN is required.
-
-A picker smoke test must activate UI, select through real input, compare the independent fixture business counters, inspect the selected metadata and actual redacted element image, and verify cleanup. A schema test, mocked event, or static PNG does not satisfy native input/capture verification. Report implementation, unit, integration, native and CI independently, with separate macOS, Windows and Linux states; Linux Xvfb is a native WebKitGTK session but is not an interactive physical desktop. Windows workflow journal ACL remains fail-closed and is not relaxed by screenshot support.
-
-The implementation's complete 144-ID acceptance record lives in `docs/upgrade-acceptance.json`, with human-readable evidence in `docs/upgrade-implementation-status.md`. Unrun remote CI or an untested native platform stays unverified. Preserve prior workflow result semantics, run-key immutability, resource arbitration, redaction and quarantine throughout migration.
+`tauri-connector bridge` shows `inspectionProtocolVersion`. If it is missing, the plugin is too old for the element picker, IPC capture sessions, `app_identity` and `runtime_health`. A session of the picker or of IPC capture belongs to one app process, one window and one page, and cannot be used after a restart.

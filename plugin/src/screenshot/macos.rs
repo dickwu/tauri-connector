@@ -1,4 +1,5 @@
-//! WKWebView callbacks stay on the AppKit loop; only owned bytes cross threads.
+//! WKWebView callbacks stay on the AppKit loop; only immutable images and
+//! owned bytes cross threads.
 use super::{
     Callback, MAX_RAW_BYTES, PixelOrder, RawFrame, callback_pending, check_dimensions,
     finish_callback,
@@ -58,28 +59,41 @@ pub(super) fn schedule(
             // thread; safeAreaRect is a native region within these view bounds.
             let configuration = unsafe { WKSnapshotConfiguration::new(main_thread) };
             unsafe { configuration.setRect(region) };
-            // Loading is checked in addition to document-epoch probes, never URL.
-            if unsafe { webview.isLoading() } {
-                finish_callback(
-                    &callback,
-                    Err("capture_not_ready: WKWebView loading".into()),
-                );
-                return;
-            }
+            // A view that is still loading is not refused: it may be waiting for
+            // an image that never comes. The caller has asked the document.
             let handler = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
                 if !callback_pending(&callback) {
                     return;
                 }
-                let result = if !error.is_null() {
-                    Err("capture_failed: WKWebView snapshot error".into())
+                let image = if !error.is_null() {
+                    Err("capture_failed: WKWebView snapshot error")
                 } else if image.is_null() {
-                    Err("capture_failed: WKWebView returned no image".into())
+                    Err("capture_failed: WKWebView returned no image")
                 } else {
-                    // SAFETY: WebKit retains its image for the callback. Pixel
-                    // data is copied before returning; no NSImage leaves UI.
-                    unsafe { copy_bitmap(&*image) }
+                    // SAFETY: WebKit retains its image for the callback, which
+                    // runs on the AppKit thread. The null rect and absent
+                    // context/hints request its intrinsic representation.
+                    unsafe {
+                        (*image).CGImageForProposedRect_context_hints(
+                            std::ptr::null_mut(),
+                            None,
+                            None,
+                        )
+                    }
+                    .ok_or("capture_failed: snapshot has no CGImage")
                 };
-                finish_callback(&callback, result);
+                match image {
+                    // Core Graphics may have to produce the pixels of a 6K
+                    // frame first, which would stall the app. A CGImage is
+                    // immutable and readable from any thread.
+                    Ok(image) => {
+                        let callback = callback.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            finish_callback(&callback, copy_bitmap(&image));
+                        });
+                    }
+                    Err(error) => finish_callback(&callback, Err(error.into())),
+                }
             });
             // SAFETY: WebKit copies the block until completion. Native region
             // selection does not focus, restore, resize or scroll the window.
@@ -91,30 +105,40 @@ pub(super) fn schedule(
         .map_err(|_| "capture_failed: scheduling WKWebView snapshot".into())
 }
 
-unsafe fn copy_bitmap(image: &NSImage) -> Result<RawFrame, String> {
-    // SAFETY: image is a live callback-owned NSImage on the AppKit thread;
-    // null rect and absent context/hints request its intrinsic representation.
-    let cg =
-        unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }
-            .ok_or("capture_failed: snapshot has no CGImage")?;
-    let width = u32::try_from(CGImage::width(Some(&cg))).map_err(|_| "capture_budget_exceeded")?;
-    let height =
-        u32::try_from(CGImage::height(Some(&cg))).map_err(|_| "capture_budget_exceeded")?;
+/// The pixels of an image, read where Core Graphics has them: a frame of a 6K
+/// window is 80 MB. Generic because the crate that names the type of the data is
+/// not a dependency.
+struct ImagePixels<T>(T, fn(&T) -> &[u8]);
+
+// SAFETY: only `copy_bitmap` makes one, of data that is never written to and
+// whose reference count is atomic.
+unsafe impl<T> Send for ImagePixels<T> {}
+
+impl<T> AsRef<[u8]> for ImagePixels<T> {
+    fn as_ref(&self) -> &[u8] {
+        (self.1)(&self.0)
+    }
+}
+
+fn copy_bitmap(image: &CGImage) -> Result<RawFrame, String> {
+    let image = Some(image);
+    let width = u32::try_from(CGImage::width(image)).map_err(|_| "capture_budget_exceeded")?;
+    let height = u32::try_from(CGImage::height(image)).map_err(|_| "capture_budget_exceeded")?;
     check_dimensions(width, height)?;
-    let stride = CGImage::bytes_per_row(Some(&cg));
+    let stride = CGImage::bytes_per_row(image);
     if stride
         .checked_mul(height as usize)
         .is_none_or(|size| size > MAX_RAW_BYTES)
-        || CGImage::bits_per_component(Some(&cg)) != 8
-        || CGImage::bits_per_pixel(Some(&cg)) != 32
+        || CGImage::bits_per_component(image) != 8
+        || CGImage::bits_per_pixel(image) != 32
     {
         return Err("capture_format_unsupported: bounded 8-bit RGBA snapshot required".into());
     }
-    let info = CGImage::bitmap_info(Some(&cg)).0;
+    let info = CGImage::bitmap_info(image).0;
     if info & 0x100 != 0 {
         return Err("capture_format_unsupported: floating components".into());
     }
-    let alpha = CGImage::alpha_info(Some(&cg)).0;
+    let alpha = CGImage::alpha_info(image).0;
     let order = match (info & 0x7000, alpha) {
         (0x2000, 2 | 4 | 6) => PixelOrder::Bgra,
         (0x2000, 1 | 3 | 5) => PixelOrder::Abgr,
@@ -122,13 +146,15 @@ unsafe fn copy_bitmap(image: &NSImage) -> Result<RawFrame, String> {
         (0 | 0x4000, 1 | 3 | 5) => PixelOrder::Rgba,
         _ => return Err("capture_format_unsupported: pixel channel order".into()),
     };
-    let provider = CGImage::data_provider(Some(&cg)).ok_or("capture_failed: no image provider")?;
+    let provider = CGImage::data_provider(image).ok_or("capture_failed: no image provider")?;
     let data = CGDataProvider::data(Some(&provider)).ok_or("capture_failed: no image data")?;
     if data.len() > MAX_RAW_BYTES {
         return Err("capture_budget_exceeded: native bytes".into());
     }
+    // SAFETY: the data belongs to an immutable image, so nothing changes it.
+    let pixels = ImagePixels(data, |data| unsafe { data.as_bytes_unchecked() });
     Ok(RawFrame::Bitmap {
-        bytes: data.to_vec(),
+        bytes: pixels.into(),
         width,
         height,
         stride,

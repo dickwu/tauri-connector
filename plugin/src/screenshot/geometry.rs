@@ -1,5 +1,10 @@
 use serde::{Deserialize, Serialize};
 
+/// How many CSS pixels two edges have to be apart to count as different.
+/// Layout moves by fractions of one all the time, and of its viewport a page
+/// counts only whole ones.
+pub(super) const TOLERANCE: f64 = 1.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RectCss {
@@ -64,9 +69,11 @@ pub(super) fn mapping(
     }
     let sx = f64::from(width) / viewport.width_css;
     let sy = f64::from(height) / viewport.height_css;
-    // A native viewport is uniformly scaled. At most two encoded pixels of
-    // rounding are allowed; a title bar or full-document snapshot is not one.
-    if (sx - sy).abs() * viewport.width_css.min(viewport.height_css) > 2.0 {
+    // A native viewport is uniformly scaled, up to rounding: the page counts
+    // whole CSS pixels, and the image whole pixels of its own. A title bar or
+    // full-document snapshot is more than that.
+    let rounding = viewport.device_pixel_ratio.max(1.0) + 1.0;
+    if (sx - sy).abs() * viewport.width_css.min(viewport.height_css) > rounding {
         return Err(format!(
             "geometry_unknown: capture extent {width}x{height} does not match viewport {}x{} (scaleX={sx},scaleY={sy})",
             viewport.width_css, viewport.height_css
@@ -122,18 +129,21 @@ pub(super) fn rect_pixels(
     {
         return Err("geometry_unknown: invalid rectangle".into());
     }
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
     let raw = [
         (rect.x * sx).floor(),
         (rect.y * sy).floor(),
-        ((rect.x + rect.width) * sx).ceil(),
-        ((rect.y + rect.height) * sy).ceil(),
+        (right * sx).ceil(),
+        (bottom * sy).ceil(),
     ];
     let x1 = raw[0].clamp(0.0, f64::from(width)) as u32;
     let y1 = raw[1].clamp(0.0, f64::from(height)) as u32;
     let x2 = raw[2].clamp(0.0, f64::from(width)) as u32;
     let y2 = raw[3].clamp(0.0, f64::from(height)) as u32;
-    Ok((
-        [x1, y1, x2.saturating_sub(x1), y2.saturating_sub(y1)],
-        raw[0] < 0.0 || raw[1] < 0.0 || raw[2] > f64::from(width) || raw[3] > f64::from(height),
-    ))
+    let clipped = rect.x < -TOLERANCE
+        || rect.y < -TOLERANCE
+        || right > f64::from(width) / sx + TOLERANCE
+        || bottom > f64::from(height) / sy + TOLERANCE;
+    let size = [x2.saturating_sub(x1), y2.saturating_sub(y1)];
+    Ok(([x1, y1, size[0], size[1]], clipped))
 }

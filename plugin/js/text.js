@@ -1,4 +1,5 @@
-// Text matching shared by the `text` locator strategy and `wait --text`.
+// Text matching shared by the `text` locator strategy and `wait --text`, and
+// the choice among the elements that a selector matches.
 // Normalises NBSP and other Unicode spaces so rendered text matches what a
 // user typed, and resolves a text locator to the deepest matching element
 // rather than the first ancestor (`<html>`) whose textContent contains it.
@@ -57,20 +58,43 @@
     }
     return false;
   }
-  function find(needle, doc) {
+  // The deepest elements containing the text, in document order.
+  function findAll(needle, doc) {
     const want = norm(needle);
-    if (!want) return null;
     const d = doc || document;
     const root = d.body || d.documentElement;
-    if (!root) return null;
+    if (!want || !root) return [];
     const matches = new Set();
-    const ordered = [];
     for (const el of [root, ...root.querySelectorAll('*')]) {
-      if (SKIP.test(el.tagName)) continue;
-      if (norm(ownText(el)).includes(want)) { matches.add(el); ordered.push(el); }
+      if (!SKIP.test(el.tagName) && norm(ownText(el)).includes(want)) matches.add(el);
     }
-    const deepest = ordered.filter(el => !Array.from(el.children).some(child => matches.has(child)));
-    return deepest.find(visible) || deepest[0] || null;
+    return Array.from(matches).filter(el => !Array.from(el.children).some(child => matches.has(child)));
   }
-  return { norm, has, find };
+  // The element a css, xpath or text selector means: the first visible match,
+  // or else the first one, or null. `only` says that no other match is
+  // visible. An invalid selector is an `error` of the caller.
+  function pick(selector, strategy) {
+    const semantic = window.__CONNECTOR_SEMANTIC__;
+    let found;
+    try {
+      if (strategy === 'text') found = findAll(selector);
+      else if (strategy === 'xpath') {
+        const nodes = document.evaluate(selector, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+        found = Array.from({ length: nodes.snapshotLength }, (_, i) => nodes.snapshotItem(i));
+        found = Array.from(new Set(found.map(node => node.nodeType === 1 ? node : node.ownerElement || node.parentElement))).filter(Boolean);
+      } else found = Array.from(document.querySelectorAll(selector));
+    } catch (error) {
+      return { code: 'invalid_arguments', error: 'Invalid ' + strategy + ' selector ' + JSON.stringify(selector) + ': ' + (error && error.message || error), dispatched: false };
+    }
+    if (semantic) found = found.filter(el => !semantic.isConnectorOwned(el));
+    const shown = semantic ? semantic.isVisible : visible;
+    const first = found.findIndex(el => shown(el));
+    return {
+      el: found[Math.max(first, 0)] || null,
+      count: found.length,
+      only: first >= 0 && !found.slice(first + 1).some(el => shown(el)),
+      warning: found.length < 2 ? undefined : found.length + ' elements match; used the first ' + (first < 0 ? 'one, as none is visible' : 'visible one'),
+    };
+  }
+  return { norm, has, findAll, pick };
 })()

@@ -14,15 +14,15 @@ Decision: retain a bounded owned implementation in this increment. Adding a full
 
 ## Version and limits
 
-`semanticVersion: "1"` appears in snapshots, modern refs, workflow contexts/coverage, and picker candidates. An active workflow rejects a changed semantic object or version. Matching uses original semantic text; only output is redacted or truncated. Metadata reports unavailable fields when its bounded computation cannot finish. UTF-8 truncation preserves code points.
+`semanticVersion: "1"` appears in snapshots, workflow contexts/coverage, and picker candidates. An active workflow rejects a changed semantic object or version. Matching uses original semantic text; only output is redacted or truncated. Metadata reports unavailable fields when its bounded computation cannot finish. UTF-8 truncation preserves code points.
 
 Supported: ordered/missing IDREFs, `aria-label`, native labels, input/button defaults, image alternatives, valid non-abstract role tokens and the declared native mappings, all ten required ARIA states, presentation descendants, inherited hidden/inert, bounded ownership relationships, visual exposure separate from actionability, and strict light-DOM locator intersections.
 
 Explicit limits: closed/open shadow traversal in workflow and iframe traversal are unsupported; snapshot retains its old opt-in shadow traversal and reports the shared semantic coverage limit. Generated pseudo-element content, full embedded-control value contribution, CSS table accessibility mapping, and native platform accessibility equivalence are unsupported/unobserved. Placeholder is a declared compatibility fallback for otherwise unnamed input/textarea fields. No blanket WAI-ARIA or Playwright equivalence is claimed.
 
-Resolvers cap examined elements, recursion, text size, and elapsed work, and fail rather than return incomplete matches. Snapshot retains token split, subtree reads, refs, React enrichment, virtual-list markers, portal stitching, and overlay priority, adding bounded traversal. Ownership cycles cannot duplicate nodes indefinitely. Page-owned ref identity storage is capped at 20,000 entries and 4 MiB of accounted fingerprint data; oversized/evicted records fail closed, and pagehide clears records.
+Resolvers cap examined elements, recursion, text size, and elapsed work, and fail rather than return incomplete matches. A lookup reads at most 200,000 elements and, by default, computes names for at most one second; a caller may allow five. The browser first narrows the candidates by role, test ID, label or entity attribute, so ordinary pages stay far below these limits. Snapshot retains token split, subtree reads, refs, React enrichment, virtual-list markers, portal stitching, and overlay priority, adding bounded traversal. Ownership cycles cannot duplicate nodes indefinitely. An element that does not change keeps its ref identity from one snapshot to the next. Page-owned ref identity storage is capped at 20,000 entries and 4 MiB of accounted fingerprint data; the records that were not used for longest go first, evicted records fail closed, and pagehide clears records.
 
-No native WebView execution was performed by the U3 subtask. JavaScript source is browser tested in the pinned Chromium runner; platform runtime behavior remains a separate integration/native acceptance layer.
+No native WebView execution was performed by the U3 subtask. JavaScript source is browser tested in the pinned Chromium and WebKit builds; platform runtime behavior remains a separate integration/native acceptance layer.
 
 ## Migration cases
 

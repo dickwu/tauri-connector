@@ -10,6 +10,10 @@
     [role="dialog"] { position: fixed; top: 100px; left: 200px; width: 560px; padding: 24px; background: white; border: 2px solid #456; z-index: 10; }
     [data-testid="task-row"] { padding: 12px; margin: 8px 0; border: 1px solid #789; background: white; }
     .native-pixel-marker { position: fixed; z-index: 10000; width: 8px; height: 8px; pointer-events: none; }
+    #tool-targets { position: fixed; right: 40px; top: 60px; bottom: 60px; width: 230px; overflow: auto; padding: 8px; background: white; border: 1px solid #789; font-size: 13px; }
+    #tool-targets ul { margin: 0; padding: 0; list-style: none; }
+    #tool-targets li { display: flex; justify-content: space-between; }
+    #tool-targets button, #tool-targets input, #tool-targets select { padding: 2px 6px; margin: 2px; }
     #native-pixel-password { position: fixed; z-index: 10000; left: 200px; top: 20px; width: 180px; height: 24px; box-sizing: border-box; margin: 0; padding: 0; pointer-events: none; }
   </style>
 </head>
@@ -29,6 +33,27 @@
     <form id="pick-form"><button id="pick-submit">Submit fixture</button></form>
   </section>
   <div id="fixture"></div>
+  <!-- Targets of tools-native-smoke.mjs. Fixed, so that they neither move the
+       elements above nor make the page scroll. -->
+  <section id="tool-targets" aria-label="Tool targets">
+    <ul id="tool-rows" aria-label="Tool rows"></ul>
+    <button id="tool-switch" role="switch" aria-checked="false">Tool switch</button>
+    <button id="tool-menu" aria-haspopup="menu" aria-expanded="false">Tool menu</button>
+    <div id="tool-menu-items" role="menu" aria-label="Tool actions" hidden>
+      <div role="menuitem" tabindex="-1">Copy row</div>
+      <div role="menuitem" tabindex="-1">Archive row</div>
+    </div>
+    <input id="tool-name" aria-label="Tool name">
+    <select id="tool-size" aria-label="Tool size"><option value="s">Small</option><option value="m">Medium</option><option value="l">Large</option></select>
+    <button id="tool-disabled" disabled>Tool disabled</button>
+    <button id="tool-late">Show late text</button>
+    <button id="tool-emit">Emit tool event</button>
+    <button id="tool-invoke">Run tool command</button>
+    <div id="tool-drag" draggable="true">Drag this</div>
+    <div id="tool-drop">Drop here</div>
+    <div id="tool-scroll" style="height:40px;overflow:auto"><div style="height:600px">Scrollable text</div></div>
+    <output id="tool-output"></output>
+  </section>
   <script id="fixture-input">
     const record = kind => window.__TAURI_INTERNALS__.invoke('fixture_record_input', {kind});
     document.querySelector('#upgrade-fixture').addEventListener('click', () => record('click'));
@@ -49,6 +74,65 @@
       while (performance.now() - started < 1000) { /* intentional bounded main-thread stall */ }
       await window.__TAURI_INTERNALS__.invoke('fixture_stall_finished', { elapsedMs: performance.now() - started });
     });
+  </script>
+  <script id="fixture-tools">
+    // Records what the page really received, for tools-native-smoke.mjs.
+    (() => {
+      const panel = document.querySelector('#tool-targets');
+      const invoke = (command, args) => window.__TAURI_INTERNALS__.invoke(command, args);
+      const initial = panel.innerHTML;
+      const fixture = window.__TOOL_FIXTURE__ = {
+        events: [],
+        reset() {
+          panel.innerHTML = initial;
+          for (let row = 1; row <= 8; row++) {
+            const item = document.createElement('li');
+            item.innerHTML = `<span>Tool row ${row}</span><button id="tool-row-${row}" aria-label="Open row ${row}">Open</button>`;
+            panel.querySelector('#tool-rows').append(item);
+          }
+          fixture.events.length = 0;
+        },
+        // The app never answers a request for this image. From now on every page
+        // asks for it while it loads, and so never finishes loading.
+        addPendingImage() {
+          sessionStorage.setItem('tool-pending-image', 'added');
+          const image = document.body.appendChild(new Image());
+          image.id = 'tool-pending-image';
+          image.hidden = true;
+          image.src = window.__TAURI_INTERNALS__.convertFileSrc('image', 'unanswered');
+        },
+        // Like a page that saves its work when it is left: busy until it is gone.
+        reloadSlowly() {
+          window.addEventListener('pagehide', () => { for (const end = performance.now() + 1500; performance.now() < end;); });
+          setTimeout(() => location.reload());
+        }
+      };
+      const setMenu = open => {
+        panel.querySelector('#tool-menu-items').hidden = !open;
+        panel.querySelector('#tool-menu').setAttribute('aria-expanded', String(open));
+      };
+      const output = text => { panel.querySelector('#tool-output').textContent = text; };
+      for (const type of ['pointerdown', 'click', 'dblclick', 'mouseover', 'mouseout', 'input', 'change', 'keydown', 'drop']) {
+        panel.addEventListener(type, event => {
+          fixture.events.push({ type, target: event.target.id || event.target.textContent.trim(), key: event.key, keyCode: event.keyCode });
+        }, true);
+      }
+      // Component libraries open a menu on pointerdown, not on click.
+      panel.addEventListener('pointerdown', event => { if (event.target.id === 'tool-menu') setMenu(true); });
+      panel.addEventListener('dragstart', event => event.dataTransfer.setData('text/plain', event.target.id));
+      panel.addEventListener('dragover', event => { if (event.target.id === 'tool-drop') event.preventDefault(); });
+      panel.addEventListener('drop', event => { event.preventDefault(); output(`dropped ${event.dataTransfer.getData('text/plain')}`); });
+      panel.addEventListener('click', async event => {
+        const target = event.target;
+        if (target.id === 'tool-switch') target.setAttribute('aria-checked', String(target.getAttribute('aria-checked') !== 'true'));
+        if (target.getAttribute('role') === 'menuitem') { output(target.textContent); setMenu(false); }
+        if (target.id === 'tool-late') setTimeout(() => output('Late text is here'), 400);
+        if (target.id === 'tool-emit') await invoke('fixture_emit', { label: 'from the page' });
+        if (target.id === 'tool-invoke') output((await invoke('fixture_echo_later', { text: 'async answer', delayMs: 300 })).echo);
+      });
+      fixture.reset();
+      if (sessionStorage.getItem('tool-pending-image')) fixture.addPendingImage();
+    })();
   </script>
   <script src="react.js"></script>
   <script src="fixture-app.js"></script>

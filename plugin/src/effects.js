@@ -21,7 +21,9 @@
     try {
       const original = object && object[key];
       if (typeof original !== 'function') return null;
-      const wrapped = wrap(original);
+      // Properties an app stored on the original, such as a mark that it is
+      // patched already, stay reachable.
+      const wrapped = Object.setPrototypeOf(wrap(original), original);
       object[key] = wrapped;
       return object[key] === wrapped;
     } catch (_) {

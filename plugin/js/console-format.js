@@ -12,7 +12,9 @@
   const MAX_STRING = 2000;
   const MAX_MESSAGE = 16384;
   const tagOf = v => Object.prototype.toString.call(v);
-  const isError = v => v instanceof Error || (v && typeof v === 'object' && typeof v.message === 'string' && typeof v.stack === 'string');
+  const isError = v => {
+    try { return v instanceof Error || (v && typeof v === 'object' && typeof v.message === 'string' && typeof v.stack === 'string'); } catch (_) { return false; }
+  };
   const errorText = e => {
     const head = (e.name || 'Error') + ': ' + e.message;
     const stack = typeof e.stack === 'string' ? e.stack : '';
@@ -23,7 +25,7 @@
     try { return typeof v.nodeType === 'number' && typeof v.nodeName === 'string'; } catch (_) { return false; }
   };
   const isWindow = v => {
-    try { return v != null && v.window === v && typeof v.document === 'object'; } catch (_) { return false; }
+    try { return v != null && v.window === v; } catch (_) { return false; }
   };
   const clip = (text, max) => text.length > max ? text.slice(0, max) + '…' : text;
   const nodeSummary = n => {
@@ -134,23 +136,27 @@
       return value === undefined ? undefined : JSON.stringify(k) + ':' + value;
     }) + '}';
   };
+  // Never throws, whatever the value does when it is read.
   const show = v => {
     if (typeof v === 'string') return v;
     if (v === undefined) return 'undefined';
     if (typeof v === 'bigint') return v + 'n';
-    if (typeof v === 'symbol' || typeof v === 'function') return String(v);
-    if (isError(v)) return errorText(v);
-    if (v !== null && typeof v === 'object') {
-      if (isNode(v)) return nodeSummary(v);
-      if (isWindow(v)) return '[Window]';
-      if (isReactElement(v)) return reactSummary(v);
-    }
     try {
+      if (typeof v === 'symbol' || typeof v === 'function') return String(v);
+      if (isError(v)) return errorText(v);
+      if (v !== null && typeof v === 'object') {
+        if (isNode(v)) return nodeSummary(v);
+        if (isWindow(v)) return '[Window]';
+        if (isReactElement(v)) return reactSummary(v);
+      }
       const text = serialize(v, 0, [], { left: MAX_MESSAGE });
       return text === undefined ? String(v) : text;
     } catch (_) {
       try { return String(v); } catch (_) { return '[unserializable]'; }
     }
+  };
+  const toNumber = v => {
+    try { return Number(v); } catch (_) { return NaN; }
   };
   const list = Array.from(args);
   let index = 0;
@@ -165,8 +171,8 @@
         case 'c': return '';
         case 's': return show(value);
         case 'd':
-        case 'i': return typeof value === 'symbol' ? 'NaN' : String(Math.trunc(Number(value)));
-        case 'f': return typeof value === 'symbol' ? 'NaN' : String(Number(value));
+        case 'i': return String(Math.trunc(toNumber(value)));
+        case 'f': return String(toNumber(value));
         default: return show(value);
       }
     }));

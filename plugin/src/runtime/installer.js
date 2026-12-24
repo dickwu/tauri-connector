@@ -19,6 +19,11 @@
       if (packet.runtimeProtocolVersion !== 1) return rejection('runtime_protocol_mismatch');
       if (!packet.expectedContext || Object.keys(context).some(key => packet.expectedContext[key] !== context[key])) return rejection('stale_context');
       if (!Number.isFinite(packet.remainingMs) || packet.remainingMs <= 0) return rejection('deadline_expired');
+      // A command that waited out a blocked or suspended page must not act on the
+      // application or open a picker after its caller gave up. One that only ends
+      // something still may.
+      const begins = packet.module === 'workflow' ? packet.args?.cmd !== 'cleanup' : packet.module === 'picker' && packet.args?.cmd === 'start';
+      if (begins && packet.expiresAtMs <= bootstrap.now()) return rejection('deadline_expired');
       if (!Object.hasOwn(modules,packet.module) || packet.module === 'semantic') return rejection('unsupported_module');
       if (typeof packet.requestId !== 'string' || !packet.requestId) return rejection('invalid_request');
       for (const expected of [packet.args?.context, packet.args?.expectedContext]) {

@@ -6,10 +6,18 @@
 //! `catch_unwind` in plugin code cannot reach it. On macOS the plugin therefore
 //! never calls `Webview::url()`; it reads the nil-able property itself on the
 //! UI thread and reports "no URL yet" instead.
+//!
+//! Failures start with a code that `handlers::not_dispatched_code` knows, so a
+//! caller can pass them on as the reason nothing was sent.
+use std::time::Duration;
 use tauri::Url;
 
 #[cfg(any(target_os = "macos", test))]
-pub const NO_URL: &str = "webview has no URL yet (page still loading)";
+pub const NO_URL: &str = "page_loading: the webview has no URL yet";
+
+/// Says nothing about the page or its origin: the question went unanswered.
+const UI_BUSY: &str =
+    "window_not_ready: the app's UI thread did not answer in time, so the page URL is unknown";
 
 /// Turns a raw native URL string into a parsed URL; `None` means the WebView
 /// has not committed a URL yet.
@@ -21,6 +29,47 @@ pub(crate) fn from_native(raw: Option<String>) -> Result<Url, String> {
     Url::parse(&raw).map_err(|error| format!("webview URL is not parseable: {error}"))
 }
 
+/// What the UI thread answered, if it did so in time.
+async fn answered<T, E>(
+    answer: impl Future<Output = Result<T, E>>,
+    wait: Duration,
+) -> Result<T, String> {
+    match tokio::time::timeout(wait, answer).await {
+        Ok(Ok(value)) => Ok(value),
+        _ => Err(UI_BUSY.to_owned()),
+    }
+}
+
+/// [`current`] for async code, which must not hold up a runtime thread while
+/// the UI thread is busy.
+#[cfg(target_os = "macos")]
+pub async fn current_async<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    wait: Duration,
+) -> Result<Url, String> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    window
+        .with_webview(move |platform| {
+            let _ = sender.send(macos::read(platform.inner()));
+        })
+        .map_err(|error| error.to_string())?;
+    from_native(answered(receiver, wait).await?)
+}
+
+/// [`current`] for async code, which must not hold up a runtime thread while
+/// the UI thread is busy.
+#[cfg(not(target_os = "macos"))]
+pub async fn current_async<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+    wait: Duration,
+) -> Result<Url, String> {
+    let window = window.clone();
+    answered(tokio::task::spawn_blocking(move || window.url()), wait)
+        .await?
+        .map_err(|error| error.to_string())
+}
+
+/// Blocks the calling thread; async code uses [`current_async`].
 #[cfg(target_os = "macos")]
 pub fn current<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<Url, String> {
     use std::sync::mpsc;
@@ -32,8 +81,8 @@ pub fn current<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<Ur
         .map_err(|error| error.to_string())?;
     // with_webview runs inline on the main thread and is queued elsewhere.
     let raw = receiver
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .map_err(|_| NO_URL.to_owned())?;
+        .recv_timeout(Duration::from_secs(2))
+        .map_err(|_| UI_BUSY.to_owned())?;
     from_native(raw)
 }
 
@@ -56,7 +105,7 @@ pub fn provisional_navigation<R: tauri::Runtime>(window: &tauri::WebviewWindow<R
     }
     // A busy main thread must not stall every command; assume settled.
     let loading = receiver
-        .recv_timeout(std::time::Duration::from_millis(250))
+        .recv_timeout(Duration::from_millis(250))
         .unwrap_or(false);
     loading && !crate::identity::page_loading(window.label())
 }
@@ -66,6 +115,7 @@ pub fn provisional_navigation<R: tauri::Runtime>(_window: &tauri::WebviewWindow<
     false
 }
 
+/// Blocks the calling thread; async code uses [`current_async`].
 #[cfg(not(target_os = "macos"))]
 pub fn current<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<Url, String> {
     window.url().map_err(|error| error.to_string())
@@ -122,6 +172,21 @@ mod tests {
                 .as_str(),
             "http://localhost:3000/a?b=1"
         );
+    }
+
+    #[tokio::test]
+    async fn a_busy_ui_thread_neither_blocks_the_runtime_nor_passes_for_another_failure() {
+        // This runtime has one thread, so the other task runs only if waiting
+        // for the UI thread gives it up.
+        let (_unanswered, answer) = tokio::sync::oneshot::channel::<Option<String>>();
+        let other = tokio::spawn(async {});
+        let busy = answered(answer, Duration::from_millis(50))
+            .await
+            .unwrap_err();
+        assert!(other.is_finished());
+        let code = crate::handlers::not_dispatched_code;
+        assert_eq!(code(&busy), "window_not_ready");
+        assert_eq!(code(&from_native(None).unwrap_err()), "page_not_ready");
     }
 
     #[test]

@@ -28,7 +28,8 @@ pub fn inspection() -> Value {
 fn for_build(build: BuildFeatures) -> Value {
     let desktop = matches!(build.platform, "macos" | "windows" | "linux");
     let native = desktop && build.native && build.codec;
-    let window = desktop && build.xcap && build.codec;
+    // On Windows xcap leaves out the windows of its own process.
+    let window = desktop && build.platform != "windows" && build.xcap && build.codec;
     let dom = desktop && build.codec;
     let source = |compiled| json!({"compiled":compiled,"runtimeAvailability":if compiled {"unprobed"} else {"unavailable"}});
     let sources = json!({"auto":source(native||window||dom),"webview_native":source(native),"window_native":source(window),"dom_rendering":source(dom)});
@@ -47,7 +48,7 @@ fn for_build(build: BuildFeatures) -> Value {
     });
     json!({
         "inspectionProtocolVersion":connector_client::inspection::INSPECTION_PROTOCOL_VERSION,
-        "authentication":{"required":true,"credential":"host_token","sharedTokenMeansSharedAuthorizationDomain":true},
+        "authentication":{"credential":"host_token","sharedTokenMeansSharedAuthorizationDomain":true},
         "identity":{"application":"process_lifetime","window":"window_lifetime","page":"document_lifetime","checkedBeforeDispatch":true},
         "runtime":{
             "runtimeProtocolVersion":crate::runtime::manifest::PROTOCOL_VERSION,
@@ -64,7 +65,6 @@ fn for_build(build: BuildFeatures) -> Value {
             "tool":"webview_select_element",
             "actions":["start","get","cancel"],
             "convenienceCall":true,
-            "authenticationRequired":true,
             "supportedPlatforms":["macos","windows","linux"],
             "availableOnThisBuild":desktop,
             "supportedScopes":["top_level_light_dom"],
@@ -108,7 +108,7 @@ mod tests {
                         );
                         assert_eq!(
                             sources["window_native"]["compiled"],
-                            desktop && xcap && codec
+                            desktop && platform != "windows" && xcap && codec
                         );
                         assert_eq!(sources["dom_rendering"]["compiled"], desktop && codec);
                         assert_eq!(sources["auto"]["compiled"], desktop && codec);
@@ -208,7 +208,13 @@ mod tests {
         }
         let capabilities = inspection();
         check(&capabilities);
-        assert_eq!(capabilities["authentication"]["required"], true);
+        // Only an app with a token asks for one, and this report cannot know.
+        assert!(capabilities["authentication"].get("required").is_none());
+        assert!(
+            capabilities["picker"]
+                .get("authenticationRequired")
+                .is_none()
+        );
         assert_eq!(
             capabilities["picker"]["inputIsolation"]["readiness"],
             "checked_on_start"

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {randomBytes,randomUUID} from 'node:crypto';
-import {mkdirSync,mkdtempSync,openSync,closeSync,writeFileSync,readFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,openSync,closeSync,writeFileSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -108,9 +108,9 @@ try {
     const read=await inspect('artifact_read',{artifactId:full.artifactId,includeImage:true});assert.equal(read.base64,full.base64);assert.equal(read.capturedAt,full.capturedAt);
     const denied=await request({type:'inspection',operation:'artifact_read',args:{artifactId:full.artifactId}});assert(denied.error);
     const unavailable=await request({type:'inspection',operation:'webview_screenshot',args:{source:'dom_rendering',authToken:token}});assert(unavailable.error);
-    const saved=await screenshot({selector:'#pick-save',save:true,includeImage:false});assert.equal(saved.saveWarning.code,'protected_disk_storage_unavailable');assert.equal(saved.captureSource,'webview_native');
+    const saved=await screenshot({selector:'#pick-save',save:true,includeImage:false});assert.equal(saved.saveWarning,undefined);assert.ok(existsSync(saved.artifact.path));assert.equal(saved.captureSource,'webview_native');
     const compare=await inspect('artifact_compare',{baselineId:full.artifactId,currentId:saved.artifactId});assert.equal(compare.comparable,false);assert.equal(compare.equal,null);
-    return{artifactReadStable:true,anonymousReadDenied:true,explicitDomFailed:true,saveWarning:saved.saveWarning.code,comparison:compare};
+    return{artifactReadStable:true,anonymousReadDenied:true,explicitDomFailed:true,savedAsFile:true,comparison:compare};
   });
   assert.deepEqual(JSON.parse(readFileSync(storePath,'utf8')),beforeStore);
   result.businessEffectsChanged=false;result.passed=true;

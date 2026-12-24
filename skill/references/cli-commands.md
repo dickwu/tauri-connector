@@ -1,813 +1,488 @@
-# CLI Command Reference
+# CLI commands
 
-Complete reference for the `tauri-connector` CLI binary. Commands resolve the connection as `--host/--port` > `TAURI_CONNECTOR_*` env > nearby `.connector.json` > port scan. Every command (not only `status`) accepts a live `.connector.json` found under the working directory or its ancestors (including `src-tauri/target`) once the endpoint proves it is that process, even when the app runs from another directory; from an unrelated directory it selects the single verified running app and reports `ambiguous_app` when there are several. `--app-id`, `--app-instance-id` and `--pid-file` never fall back. **Apps outside `target/` (0.17.8+):** a packaged bundle launched with `open` (cwd `/`, launchd PATH, executable not under a `target/` directory) writes its `.connector.json` to its app data dir, `<app data>/<identifier>/.tauri-connector/.connector.json` (`~/Library/Application Support` on macOS, `%APPDATA%` on Windows, `$XDG_DATA_HOME` or `~/.local/share` on Linux; override with `TAURI_CONNECTOR_APP_DATA_ROOT`). Every command, `status` and `doctor` read live records there from any directory and treat them like port-scan hits (not as nearby files); records of exited apps there are ignored. Before 0.17.8 such an app was found only when its port was inside the scan range. An app that refuses identity because it needs a workflow token is now listed by `status` as `unauthorized` and reported as `unauthorized: ... TAURI_CONNECTOR_WORKFLOW_TOKEN` instead of `app_not_found`, and a bare `app_not_found` names the PID-file locations, app data dir and port range it checked. A nearby `.connector.json` whose process is dead, or whose port now answers as another process, blocks the single-app fallback (0.17.5+): the command fails with `stale_pid_file`, naming the record and any app the port scan found instead, rather than attaching to an unrelated app. It still attaches to a scanned app with the record's app id. Restart the app (it rewrites the record), delete the stale file, pass `--app-id`/`--port`, or opt in with `--any-app` (`TAURI_CONNECTOR_ANY_APP=1`, also honoured by the standalone MCP server).
+Every command of `tauri-connector` with its flags, output and exit code. `tauri-connector <command> --help` prints the flags too, and `tauri-connector examples` a one-page overview.
 
-**Projects (0.17.5+).** Several apps (R2, GFIT Workout, Hub, git-strata-gui) share the default ports 9555/9556, so each 0.17.5 plugin reports its project: `projectName` (the builder's `project_name(..)`, else `productName`, else the Cargo package, else the directory name), `projectRoot` (the directory holding `src-tauri`) and `cargoPackage`, in `identity` and in `.connector.json`. `--project <name>` (or `TAURI_CONNECTOR_PROJECT`) selects the instance whose project name, Cargo package, app name, app id, root directory name or absolute root matches (case-insensitive) and fails with `project_mismatch`, listing the running projects, when none does. Without it, a command run inside a Tauri project (a directory with `src-tauri/` or `tauri.conf.json`) refuses the only running app when that app reports a different project root, and names the `--project`/`--port`/`--any-app` way out. Plugins older than 0.17.5 report no project and show `unknown project`; they are never refused for it.
+- [Basics](#basics): targets, output, exit codes
+- [Which app a command uses](#which-app-a-command-uses), [environment variables](#environment-variables)
+- [Read the page](#read-the-page): `snapshot`, `snapshots`, `find`, `get`, `dom`, `pointed`, `eval`
+- [Act on the page](#act-on-the-page): `click`, `fill`, `press`, `scroll`, `drag`, `locator`, `wait`, `act`
+- [Screenshots and artifacts](#screenshots-and-artifacts)
+- [Element picker](#element-picker)
+- [Logs and debug context](#logs-and-debug-context)
+- [IPC and events](#ipc-and-events)
+- [Windows and app state](#windows-and-app-state)
+- [Workflows](#workflows), [batch](#batch)
+- [Commands that need no app](#commands-that-need-no-app): `status`, `doctor`, `hook`, `skills`, `update`
+- [Bun scripts](#bun-scripts)
 
-Install: `brew install dickwu/tap/tauri-connector` or `cargo build -p connector-cli --release`
+## Basics
 
-## Environment Variables
+- **Target.** `<target>` is an `@eN` ref that `snapshot -i` or `find` printed for that window, or a CSS selector in quotes.
+- **Window.** `--window-id <label>` (or `--window`) chooses the window for every command that works on one. The default is `main`; `tauri-connector windows` lists the labels. In `batch` and `workflow run` it counts where the file names no window.
+- **Output.** Results go to stdout, mostly as JSON. Notes and warnings go to stderr.
+- **Errors.** `Error: ...` on stderr, with the code first or in a JSON object. A failure in the page, such as a missing element, is an error like any other. What each code means: [troubleshooting.md](troubleshooting.md#error-codes).
 
-| Variable | Default | Description |
-|---|---|---|
-| `TAURI_CONNECTOR_HOST` | `127.0.0.1` | Plugin WebSocket host |
-| `TAURI_CONNECTOR_PORT` | discovered | Plugin WebSocket port (the `--port` default). In the **app's** environment (0.17.7+) it is the exact WS port the plugin binds, failing startup when busy |
-| `TAURI_CONNECTOR_MCP_PORT` | | App env (0.17.7+): exact MCP HTTP port; `doctor` also uses it for `.mcp.json` fix lines when no `.connector.json` is found |
-| `TAURI_CONNECTOR_BRIDGE_PORT` | | App env (0.17.7+): exact internal bridge port |
-| `TAURI_CONNECTOR_PORT_RANGE` / `_MCP_PORT_RANGE` / `_BRIDGE_PORT_RANGE` | 9555-9655 / 9556-9656 / 9300-9400 | `START-END` scan ranges (app listeners; the CLI's discovery scan for the WS range). An exact port wins over a range |
-| `TAURI_CONNECTOR_PID_FILE` | | Explicit `.connector.json` path |
-| `TAURI_CONNECTOR_APP_DATA_ROOT` | | Directory searched for `<identifier>/.tauri-connector/.connector.json` records of apps outside `target/` (0.17.8+; default: the platform app data dir) |
-| `TAURI_CONNECTOR_APP_ID` | | Filter discovered instances by app identifier |
-| `TAURI_CONNECTOR_PROJECT` | | Select the instance belonging to this project (CLI `--project`; also read by `tauri-connector-mcp`) |
-| `TAURI_CONNECTOR_ANY_APP` | | `1` lets discovery attach to an unrelated port-scanned app when a nearby `.connector.json` is stale (CLI `--any-app`) |
-| `TAURI_CONNECTOR_WORKFLOW_TOKEN` | | Host token (>= 32 bytes) for workflows; rich inspection/picker/capture APIs need it only when the host configured one |
+| Exit code | Meaning |
+|---|---|
+| 0 | The command worked |
+| 1 | It failed. A `wait` that times out, a `doctor` run that finds a problem, a `status` that cannot select an app, and a `batch` with a failed or skipped action count as failures |
+| 2 | `workflow`: the run is not finished, or its result is not known. `picker` and `select-element`: the user has not chosen yet. Any command: a flag or argument was not understood, and nothing ran |
 
----
+## Which app a command uses
 
-## Connection
+A port from `--port` or `TAURI_CONNECTOR_PORT` is used as it is. Without one, the CLI looks for running apps in three places:
 
-```bash
-tauri-connector status
-tauri-connector status --json
-tauri-connector --project R2 status
-tauri-connector --app-id com.example.app logs -l error
-tauri-connector --window-id settings snapshot -i
-tauri-connector --pid-file src-tauri/target/.connector.json snapshot -i
-tauri-connector bridge
-```
+1. `.connector.json` in the `target/` and `src-tauri/target/` directories of the working directory and its parents. A second app with the same `target/` directory writes `.connector-<pid>.json` beside it.
+2. `<app data>/<identifier>/.tauri-connector/.connector.json`, for apps that were not started from a `target/` directory, such as an installed one. `<app data>` is `~/Library/Application Support` on macOS, `%APPDATA%` on Windows, and `$XDG_DATA_HOME` or `~/.local/share` on Linux.
+3. Ports 9555 to 9655.
 
-`status` lists live and stale candidates, plus every verified app answering on ports 9555–9655 (`file=(port scan)`), with `project="<name>"` and `plugin=<version>` per row (`unknown project` and `<0.17.5 (unreported)` for older plugins), even when it cannot pick one; the connected app's project, name, id and plugin version, and the discovery error when nothing connects (`resolveError` in `--json`). **Exit codes (0.17.6+):** `status` exits `0` when it selected an app and `1` when it could not (`connected: none`, `ambiguous_app`, `project_mismatch`, ...), the same as `windows`, `eval` and every other command; the full report is printed either way, so read `resolveError` rather than the exit code alone. Before 0.17.6 `status` always exited `0`. **Version warnings (0.17.6+):** `status` (`versionWarnings` in `--json`, `warning:` lines otherwise) and `doctor` warn with a fix when several `tauri-connector` binaries on PATH report different versions (`multiple_cli_versions`, e.g. an old `~/.cargo/bin` copy shadowing Homebrew), when the CLI and the connected app's plugin versions differ (`cli_plugin_version_mismatch`; since 0.17.9 the fix reads the app's `Cargo.lock` and suggests `cargo update -p tauri-plugin-connector -p connector-client --precise 0.17.12` for crates.io, with one shared `--precise`; git dependencies omit it, and path dependencies update their checkout. Review the lockfile diff; new requirements can still require transitive changes), and when the local `dickwu/homebrew-tap` formula is behind (`homebrew_tap_stale`: run `brew update` before `brew upgrade`). `identity` returns `appId`, `appName`, `appVersion`, `pluginVersion`, the instance id and protocol versions; for a plugin older than 0.17.5 it prints `pluginVersion: null` with a `pluginVersionNote`. `bridge` shows connected webviews, pending evals, whether eval fallback is available (`fallbackAvailable`), and `workflowProtocolVersion` (`1` on plugins >= 0.15; the CLI checks it before sending any `workflow` request). `--window-id` is global and scopes snapshots, refs, interactions, screenshots, logs, and window operations to a specific Tauri window label.
+These places only say where to look: the app has to answer and say who it is. Of the apps that match the flags below, the CLI takes the one closest to the working directory: the app of the innermost project around it, then an app that was started in it or in one of its parents, then one with a nearby `.connector.json`, then one whose project is in the same git checkout, then the only running app.
 
----
+It does not guess:
 
-## Authenticated inspection and active picker
+- Two equally close apps give `ambiguous_app`.
+- If the app of a nearby `.connector.json` is gone and no closer app runs, the command fails with `stale_pid_file` instead of taking another one.
+- If the closest app runs but does not answer, because it is busy or paused in a debugger, the command fails with `connection_failed`.
+- If the only running app belongs to another project, it fails with `project_mismatch`. An app in another checkout of the same git repository counts as another project, for example the main checkout's app while you work in a worktree. So does a Tauri project inside another one, such as an example app in a repository.
 
-New clients require `inspectionProtocolVersion:1`; an older plugin reports unsupported. Never bypass that response with arbitrary page JavaScript. Bind explicit `--app-id`, `--app-instance-id`, endpoint and workspace/discovery context before collecting rich evidence. A conflicting explicit identity fails instead of switching to another running application.
+The fixes are in [troubleshooting.md](troubleshooting.md#connecting).
 
-```bash
-tauri-connector --app-instance-id <verified-instance> identity
-tauri-connector --window main runtime-health --depth runtime --timeout-ms 2000
-tauri-connector --window main picker start --request-key isolated-pick-1 --timeout-ms 60000
-tauri-connector picker get <picker-id> --wait-ms 10000
-tauri-connector picker cancel <picker-id>
-tauri-connector --window main select-element --request-key isolated-pick-2 --timeout-ms 60000
-```
+Take care in a Cargo workspace with several apps. An app whose executable was started directly, not with `tauri dev` or `cargo run`, names the workspace as its project. If it is the only one that runs, commands from the folder of another app reach it. Pass `--app-id` or `--project` there, or look at `tauri-connector status` first.
 
-On macOS, `status` prints a warning and `status --json` sets `screenLocked: true` while the screen is locked (0.17.8+); `runtime-health` then concludes `screen_locked` instead of an unresponsive page, and request timeouts append the same note. The app is throttled, not dead: unlock the screen and retry. Since 0.17.9 screenshots fail promptly with primary `screen_locked` before any runtime probe, focus or native capture, across all sources and the default legacy fallback; captures interrupted by a newly locked screen are cancelled as read-only. Eval refusals lead with `screen_locked`, never a suggestion to rerun `--bring-to-front`. Already-dispatched writes retain their uncertain outcome.
+These flags work with every command. If no running app matches them, the command fails; it never takes another app.
 
-`--window` aliases global `--window-id`. `picker start` returns immediately by default; `select-element` starts a real picker and waits up to 10000 ms by default. `--wait-ms` changes only response waiting, and never extends the picker deadline. Start/select accept `--no-screenshot`; do not combine it with explicit `--screenshot-source`. Source values are `auto`, `webview_native`, `window_native`, and `dom_rendering`. Retained get/cancel derive their target from the stored context.
+| Flag | Selects |
+|---|---|
+| `--project <name>` | The app of this project: project name, Cargo package, app name, app id, directory name or absolute path. Case does not matter |
+| `--app-id <identifier>` | The `identifier` from `tauri.conf.json` |
+| `--app-instance-id <id>` | One process, as `tauri-connector identity` prints it |
+| `--port <port>` | The app on this port, even if it cannot say who it is because its plugin is old or its token is missing |
+| `--host <host>` | An app on another machine. Without `--port` its ports 9555 to 9655 are searched |
+| `--pid-file <path>` | The app that wrote this `.connector.json` |
+| `--any-app` | Accept the only running app even if a stale `.connector.json` or the directory belongs to another one |
 
-Credentials come from `TAURI_CONNECTOR_WORKFLOW_TOKEN` and are never printed or passed in process arguments. Picker stdout is a JSON report; user guidance belongs on stderr. Selected and successful explicit cancellation exit 0; a still-pending selection exits 2; failed, expired, invalidated and unsuccessful operations exit 1. A screenshot warning can accompany a successful selected result. Poll the same handle; after an uncertain start response, reuse the same key/options instead of creating another request. Candidates require current-context and strict semantic revalidation before any later action.
+Some ids lead to their app without a flag, even if several apps run: the id of a picker, of a capture session and of a picture in the app's memory (`picker get`, `picker cancel`, `ipc capture status`, `ipc capture stop`, `ipc query`, `artifacts show`, `artifacts compare`), and the `runId` of a workflow that you started with this CLI. To cancel or resume the run of another client, pass `--app-instance-id` with the `appInstanceId` from its report.
 
-```bash
-tauri-connector ipc capture start --result-policy preview --argument-policy metadata --commands fixture_save
-tauri-connector ipc capture status <capture-session-id>
-tauri-connector ipc query <capture-session-id> --limit 100 --max-bytes 32768
-tauri-connector ipc capture stop <capture-session-id>
-```
+## Environment variables
 
-Preview requires the host command/path allowlists (`TAURI_CONNECTOR_CAPTURE_PREVIEW_COMMANDS` and `TAURI_CONNECTOR_CAPTURE_PREVIEW_PATHS`); the client cannot grant itself preview access. Capture start also accepts `--follow-pages`; query supports `--cursor <nextCursor>` (an opaque string from the previous query, never a numeric offset), `--invocation-id`, and `--phase started|succeeded|failed`. Separate sessions do not clear each other. Inspect readiness, drop counts, gaps, pending and coverage; invoke success does not prove business persistence or causal association with a workflow step. Picker/capture/health never rewrite immutable workflow specs, original verdicts or quarantine.
+| Variable | Meaning |
+|---|---|
+| `TAURI_CONNECTOR_PORT`, `TAURI_CONNECTOR_HOST` | Defaults of `--port` and `--host` |
+| `TAURI_CONNECTOR_PROJECT`, `TAURI_CONNECTOR_APP_ID`, `TAURI_CONNECTOR_APP_INSTANCE_ID`, `TAURI_CONNECTOR_PID_FILE` | Defaults of the flags with the same name |
+| `TAURI_CONNECTOR_ANY_APP` | `1` is the same as `--any-app` |
+| `TAURI_CONNECTOR_PORT_RANGE` | Ports to scan, as `START-END`. Default 9555-9655 |
+| `TAURI_CONNECTOR_APP_DATA_ROOT` | Directory to search instead of the app data directory |
+| `TAURI_CONNECTOR_WORKFLOW_TOKEN` | The app's token, for `workflow` and, if the app has one, for the inspection commands ([SETUP.md](../SETUP.md), Step 6b) |
 
----
+The standalone MCP server reads the same variables. In the app's environment some of them have another meaning: they set the ports that the app opens. See [Ports](../SETUP.md#ports).
 
-## Bundled Skills
-
-The CLI embeds the current `tauri-connector` skill docs, including references.
-
-```bash
-tauri-connector skills list
-tauri-connector skills get tauri-connector
-tauri-connector skills get mcp-tools
-tauri-connector skills path references/mcp-tools.md
-```
-
-`skills get` prints content to stdout. `skills path` materializes the bundled file under the CLI cache and prints the path; use it when an agent needs an actual filesystem path.
-
----
-
-## DOM & Inspection
+## Read the page
 
 ### snapshot
 
-Take a DOM snapshot with optional ref IDs for interactive elements.
-
 ```bash
-tauri-connector snapshot [FLAGS]
+tauri-connector snapshot -i                      # the page as a tree, with @eN refs
+tauri-connector snapshot -i -s ".ant-form"       # one part of the page
+tauri-connector snapshot -i --no-split           # every row, however long
+tauri-connector snapshot --mode accessibility    # roles, names and plain text, no refs
 ```
 
-| Flag | Short | Default | Description |
-|---|---|---|---|
-| `--interactive` | `-i` | false | Assign `@eN` refs to interactive elements |
-| `--compact` | `-c` | false | Only show lines containing refs (subtree file markers are preserved) |
-| `--depth` | `-d` | unlimited | Max tree depth |
-| `--max-elements` | | unlimited | Max element count |
-| `--max-tokens` | | 4000 | Token budget for inline output. Overflow spills to subtree files. `0` = unlimited |
-| `--no-split` | | false | Disable subtree file splitting -- full inline output regardless of budget |
-| `--selector` | `-s` | | CSS selector to scope subtree |
-| `--mode` | | `ai` with `-i`, else `accessibility` | `ai`, `accessibility`, `structure` |
-| `--no-react` | | false | Skip React fiber enrichment |
-| `--no-portals` | | false | Skip portal stitching |
+| Flag | Default | Description |
+|---|---|---|
+| `-i`, `--interactive` | off | Give elements refs (mode `ai`), but leave out [plain text](snapshot-budget.md#plain-text) such as paragraphs and messages |
+| `--mode` | `ai` with `-i`, else `accessibility` | `ai`, `accessibility`, or `structure` (tag, id and classes, no text) |
+| `-s`, `--selector` | | CSS selector of the part to show. No match is an error |
+| `-c`, `--compact` | off | Leave out rows without a ref or a name |
+| `--max-tokens` | 4000 | Budget for the printed text. Larger parts go to files. `0`: no limit |
+| `--no-split` | off | Print every row, whatever the budget |
+| `-d`, `--depth`, `--max-elements` | 0 | Limits of the walk through the page. `0`: no limit but the time |
+| `--time-budget-ms` | 1000 | Time for the walk, at most 10000 |
+| `--no-react`, `--no-portals` | off | Leave out React component names; leave portals where they are in the DOM |
 
-Examples:
-```bash
-tauri-connector snapshot -i                        # Interactive elements with refs (default 4000-token budget)
-tauri-connector snapshot -i -c                     # Compact: only ref lines + subtree markers
-tauri-connector snapshot -i -s ".ant-form"         # Scope to subtree
-tauri-connector snapshot -i --mode accessibility   # ARIA roles/names
-tauri-connector snapshot -i --mode structure       # Tags/classes only
-tauri-connector snapshot -i -d 5 --max-elements 500
-tauri-connector snapshot -i --max-tokens 8000      # Raise inline budget
-tauri-connector snapshot -i --max-tokens 0         # Unlimited (legacy behavior)
-tauri-connector snapshot -i --no-split             # Full output, never write subtree files
-```
+After the tree, stderr tells which files have the larger parts, how many similar rows were folded, why a part of the page is missing, and how many refs there are. Refs of rows in files work too.
 
-When the budget fires, stderr prints the snapshot UUID plus each spilled subtree's label, estimated tokens, and absolute path under the app connector log directory's `snapshots/<uuid>/`. Splitting is recursive: an oversized wrapper keeps its own line inline and splits its children, so one app-root `div` no longer spills the whole page. The closing `N refs captured (I inline, S in subtree files)` line counts every ref, and all of them are cached, so a ref read from a subtree file works with `click`/`fill`. Only `-i` (ai mode) snapshots assign `@eN` refs; other modes end with `No @eN refs: <mode> snapshots do not assign refs ...` and clear the cached refs.
+An element keeps its ref as long as it does not change, and a window never uses a number twice while the app runs. An `@e5` from an earlier snapshot still works, or the command fails with `stale_ref` or `ref_not_cached`; it never means another element. If it fails, and after a restart of the app, take a new snapshot. `get` can refuse a ref that `click` still accepts: one that only `act --dom`, `debug snapshot --dom` or an MCP tool has shown, once a later snapshot leaves it out. More: [Refs](mcp-tools.md#webview_dom_snapshot), [snapshot-budget.md](snapshot-budget.md).
 
-Accessibility mode (the default without `-i`) adds `- text "…"` leaves for text that sits directly in an element whose name does not already include it (a generic `div` holding a total, a paragraph between links). `-i` (ai mode) leaves them out. Containers such as `body`, `main` or a `form` are no longer `[redacted]` just because a password field sits inside them; elements whose name comes from their content (buttons, links, headings, options…) still are.
+With a plugin up to 0.17.12 each snapshot counts from `e0` again, so use only the refs of the last one. The CLI keeps them per window, for all terminals and agents of a user: if another one takes a snapshot, `@e5` means the element that it means there, and only the other one sees the warning about it. The CLI then knows the refs that its output has shown and those in the files of `snapshot`. It does not know those that are only in the files of `act --dom`, `debug snapshot --dom` or `batch`, nor those of a `webview_search_snapshot` in a `batch`. If `snapshot` only folded similar rows (`... 7 more`) and left out nothing else, it does not know those of the folded rows either, although a file shows them. With such a ref a command fails with `ref_not_cached` or `stale_ref`.
 
 ### snapshots
 
-Manage the snapshot session directory (subtree files from split snapshots).
-
 ```bash
-tauri-connector snapshots list                     # Most recent 10 sessions (newest first)
-tauri-connector snapshots read <uuid>              # Print layout.txt (default)
-tauri-connector snapshots read <uuid> subtree-0.txt
-tauri-connector snapshots read <uuid> refs.json    # Full ref map when allRefs spills to disk
-tauri-connector snapshots read <uuid> meta.json    # Session metadata
+tauri-connector snapshots list                       # saved snapshots, newest first
+tauri-connector snapshots read <id>                  # layout.txt: the text that was printed
+tauri-connector snapshots read <id> subtree-0.txt    # one of the larger parts
+tauri-connector snapshots read <id> refs.json        # all refs with role, name and selector
 ```
 
-`snapshots read` canonicalizes its path and refuses anything that escapes the session directory, so it is safe to drive from scripts.
-
-### dom
-
-Get the cached DOM pushed automatically from the frontend (no round-trip).
-
-```bash
-tauri-connector dom [--window-id <id>]
-```
+A snapshot is saved when parts of it went to files. The newest five are kept.
 
 ### find
 
-Find elements by CSS selector, XPath, or visible text.
-
 ```bash
-tauri-connector find <selector> [-s <strategy>]
+tauri-connector find ".ant-table-row" --limit 5
+tauri-connector find "Order saved" -s text       # a message or any other text
+tauri-connector find "//button[@type='submit']" -s xpath
 ```
 
-| Flag | Short | Default | Description |
-|---|---|---|---|
-| `--strategy` | `-s` | `css` | `css`, `xpath`, `text` |
+`-s` is `css` (default), `xpath`, `text` (part of the text, with case) or `regex` (ignores case). The last two find the innermost elements that match. They read all text of the page, also what `snapshot -i` leaves out, but not what is in iframes, shadow roots and the values of fields. They return hidden elements too: look at `visible`. `--limit` is 20. The result has `count` (all matches), `truncated`, and `elements[]` with `ref`, `tag`, `id`, `className`, `text`, `rect` and `visible`. Use a `ref` as `@e12` in any command that takes a target.
 
 ### get
 
-Read properties from elements or the page.
+| Command | Prints |
+|---|---|
+| `get title`, `get url` | Title and address of the page |
+| `get text <target>`, `get html <target>` | Text content, inner HTML |
+| `get value <target>` | Value of a field, or its `aria-valuenow` |
+| `get attr <target> <name>` | One attribute, `null` if it is missing |
+| `get box <target>` | `x`, `y`, `width` and `height` in the viewport |
+| `get styles <target> [property]` | All computed styles, or the value of one property: `background-color`, `backgroundColor`, `--my-variable` |
+| `get count <selector>` | Number of matches |
 
-```bash
-tauri-connector get <property> [target] [extra]
-```
+`get` only reads. It also works in a quarantined window.
 
-| Property | Target | Extra | Description |
-|---|---|---|---|
-| `title` | | | Page title |
-| `url` | | | Current URL |
-| `text` | `@eN` or CSS | | Element text content |
-| `html` | `@eN` or CSS | | Element innerHTML |
-| `value` | `@eN` or CSS | | Input element value |
-| `attr` | `@eN` or CSS | attr name | Attribute value |
-| `box` | `@eN` or CSS | | Bounding box `{x, y, width, height}` |
-| `styles` | `@eN` or CSS | | All computed CSS styles |
-| `count` | CSS selector | | Count of matching elements |
+### dom
 
-`get title`, `get url`, `get count` and plain properties are sent as read-only (0.17.7+): a timeout or lost reply never quarantines the window. With no webview bridge connected and no answering eval channel the command fails with `bridge_not_connected` (`dispatched: false`, `retryableBeforeDispatch: true`) instead of `outcome_unknown`; open or reload the window and retry. Since 0.17.8 that refusal comes after about 3 s instead of at the deadline, and a window label that does not exist yet (app still starting) fails at once with `window_not_ready` (also `dispatched: false`, `retryableBeforeDispatch: true`); retry both.
-
-Examples:
-```bash
-tauri-connector get title
-tauri-connector get text @e7
-tauri-connector get attr @e5 href
-tauri-connector get count ".list-item"
-tauri-connector get styles ".error-banner"
-```
+`tauri-connector dom` prints the page's text and its last snapshot from the app's memory as JSON, at most 20,000 characters of each. `--max-chars <n>` changes that (`0`: no limit) and `--html` adds the page's HTML. If this copy may be outdated, the page is read again first: see [`get_cached_dom`](mcp-tools.md#get_cached_dom).
 
 ### pointed
 
-Get the element captured by Alt+Shift+Click in the app.
-
-```bash
-tauri-connector pointed
-```
-
----
-
-## Interactions
-
-### click
-
-```bash
-tauri-connector click <target>
-```
-
-`target` can be `@eN` ref or CSS selector.
-
-### dblclick
-
-```bash
-tauri-connector dblclick <target>
-```
-
-### hover
-
-```bash
-tauri-connector hover <target>
-```
-
-### focus
-
-```bash
-tauri-connector focus <target>
-```
-
-### fill
-
-Replace an input/textarea value through the native value setter, firing `input` and `change` so React/Vue controlled inputs update (same path as `webview_keyboard` `fill` and the locator `fill`). Monaco and other editors that cannot be cleared reliably return `not_actionable` -- use `type` there.
-
-```bash
-tauri-connector fill <target> <text>
-```
-
-### type
-
-Type text into the target through the plugin's editor-aware input helper: inputs and textareas get per-character key events plus native value updates, contenteditable hosts get `insertText`, and Monaco editors (the `.monaco-editor` container, its hidden `textarea.inputarea` / `.native-edit-context`, or a wrapper holding exactly one editor) are focused and fed line by line through `insertText` or the EditContext API. The result reports `editor`, `method` and `verified` (true when the Monaco model could be read back).
-
-```bash
-tauri-connector type <target> <text>
-```
-
-`<target>` is an `@eN` ref or a CSS selector that must match exactly one element. A ref the plugin no longer has cached is retried once with the CLI's locally cached selector.
-
-### check / uncheck
-
-Toggle checkbox state.
-
-```bash
-tauri-connector check <target>
-tauri-connector uncheck <target>
-```
-
-### select
-
-Select dropdown option(s) by value.
-
-```bash
-tauri-connector select <target> <values...>
-```
-
-### scroll
-
-Scroll the page or a specific element.
-
-```bash
-tauri-connector scroll [direction] [amount] [--selector <sel>]
-```
-
-| Arg | Default | Description |
-|---|---|---|
-| `direction` | `down` | `up`, `down`, `left`, `right` |
-| `amount` | `300` | Pixels to scroll |
-| `--selector` | | Element (or `@ref`) whose container to scroll |
-
-Since 0.17.8 `scroll` moves the container a user would scroll, not just the document: with `--selector`, that element or its nearest scrollable ancestor; without it, the scrollable container under the viewport centre, then the focused element's, then the hovered element's, then the document. A container that can still move in that direction wins over one at its edge. The result reports `container` (`tag`/`id`/`className`, `document` for the page), `source` (`selector`, `viewport-center`, `focus`, `hover` or `document`), `scrolledBy` (`{x, y}` actually moved; `{0, 0}` means everything was at its edge) and `position`.
-
-### scrollintoview
-
-Scroll element into viewport (smooth, centered).
-
-```bash
-tauri-connector scrollintoview <target>
-```
-
-### press
-
-Press a key (or combo) on the currently focused element.
-
-```bash
-tauri-connector press <key>
-tauri-connector press Meta+z
-tauri-connector press Control+Shift+ArrowLeft
-```
-
-Keys: `Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `Space`, arrows, `Home`, `End`, `PageUp`, `PageDown`, `Insert`, `F1`-`F24`, modifier names, or any single character; aliases such as `Esc`, `Return`, `Del`, `Up`, `Cmd`, `Ctrl`, `Option` are accepted. Combos join modifiers with `+`. Events carry `key`, `code` and legacy `keyCode`/`which` (Escape = 27), so keybinding libraries such as Monaco and rc-dialog/AntD recognise them on the first press. When the page does not `preventDefault()` the keydown on an editable target, the browser default is applied (`Backspace`/`Delete` delete, `Meta/Ctrl+z` undo, `Meta/Ctrl+Shift+z` / `Ctrl+y` redo, `Meta/Ctrl+a` select all); the result reports `keyboardCode`, `defaultPrevented` and `defaultAction`. An unknown key name (e.g. `NotAKey`) fails with `invalid_key` before any event is dispatched, so it never quarantines the lease.
-
----
-
-## Drag and Drop
-
-```bash
-tauri-connector drag <source> <target> [FLAGS]
-```
-
-`source` and `target` can be `@eN` refs, CSS selectors, or `"x,y"` pixel coordinates.
-
-| Flag | Short | Default | Description |
-|---|---|---|---|
-| `--steps` | `-s` | 10 | Intermediate move events (higher = smoother, some libs need >5) |
-| `--duration` | `-d` | 300 | Total drag time in ms |
-| `--strategy` | | `auto` | `auto`, `pointer`, `html5dnd` |
-
-Strategy details:
-- **auto**: Checks `el.draggable` -- uses `html5dnd` if true, `pointer` otherwise
-- **pointer**: `pointerdown` -> paced `pointermove` -> `pointerup` with mouse event mirrors. Down and every move carry `buttons: 1` (primary button held); up carries `buttons: 0`. Works with dnd-kit, SortableJS, framer-motion, custom sliders, resize handles.
-- **html5dnd**: `dragstart` -> paced `dragenter`/`dragover` -> `drop` + `dragend` with DataTransfer. Works with `draggable="true"`, react-beautiful-dnd.
-
-Examples:
-```bash
-tauri-connector drag @e3 @e7                              # Refs
-tauri-connector drag "#item-3" "#item-1"                  # CSS selectors
-tauri-connector drag @e5 "400,300"                        # To pixel coords
-tauri-connector drag @e3 @e7 --steps 20 --duration 500    # Slower, smoother
-tauri-connector drag "#card" ".list" --strategy pointer    # Force pointer
-tauri-connector drag "[draggable]" ".trash" --strategy html5dnd
-```
-
----
-
-## Application-owned workflows
-
-```bash
-tauri-connector workflow capabilities
-tauri-connector workflow run <JSON_FILE_OR_INLINE_OR_STDIN_DASH> --wait-ms 30000
-tauri-connector workflow get <runId> --cursor 0 --include evidence
-tauri-connector workflow get <runId> --evidence-id <evidenceRef> --offset 0
-tauri-connector workflow cancel <runId>
-tauri-connector workflow resume <runId> --expected-revision 7 --checkpoint-id <checkpointId> --intent reconcile
-```
-
-| Subcommand | Flags | Notes |
-|---|---|---|
-| `capabilities` | | No token needed. Reports `ops`, `conditions`, `tools`, `authentication.configured`, `recovery`, `unsupported`, `limits` |
-| `run <SPEC>` | `--wait-ms <0-30000>` (default 1000) | `SPEC` is inline JSON, a file path, or `-` for stdin; forwarded unchanged, the app executes |
-| `get <runId>` | `--cursor <n>`, `--include steps,events,evidence`, `--evidence-id <ref>`, `--offset <bytes>` | `--offset` requires `--evidence-id`; omitted offset is 0 |
-| `cancel <runId>` | | Stops future dispatch only; nothing is rolled back |
-| `resume <runId>` | `--expected-revision <n>`, `--checkpoint-id <id>`, `--intent continue\|reconcile` (all three required) | Take the values from the latest report |
-
-Set `TAURI_CONNECTOR_WORKFLOW_TOKEN` to the trusted host token (at least 32 bytes). Capability lookup does not require a token. `run` reads a v1 spec and forwards it unchanged to the application; it never runs workflow steps in the CLI. The spec's `windowId` controls execution. `--wait-ms` ranges from 0 to 30000 (default 1000); it limits response waiting while app execution continues under its original deadline.
-
-The JSON response includes `runId` and the current status. Exit code `0` means completed success or successful capability lookup; `1` means failure, cancellation, invalid input or transport error; `2` means queued, running, paused, interrupted or unknown. A `completed` run exits `1` when `goalStatus` or `originalTestVerdict` is `failed`, and `2` when either is `inconclusive`. Never interpret a nonzero code as proof that no effect occurred. Query `get` or reuse the same `runKey` and identical spec after a lost submission response.
-
-`get --evidence-id` reads one retained reference as an `evidencePage` with JSON text `content`, byte `offset`, `nextOffset`, and `totalBytes`. Follow the returned UTF-8 byte `nextOffset` to read further chunks. `--offset` requires `--evidence-id`; omitted offset starts at zero. `nextOffset: null` marks the final chunk. Paging does not dispatch business actions.
-
-Resume requires all three flags and `--intent continue|reconcile`. Continue is allowed only for an undispatched paused step in the same app instance with remaining deadline. Reconcile only rechecks an available postcondition; it cannot replay an uncertain action or turn the original failure into a passing test. After app restart, retained runs are read-only history. See `references/mcp-tools.md` for spec/locator/expression/condition fields and limits.
-
-## Batch Actions
-
-```bash
-tauri-connector batch <SPEC> [FLAGS]
-```
-
-Run several MCP tool calls from one JSON spec -- sequentially, in parallel, or
-DAG-ordered via `dependsOn` -- and print the run report with one log entry per
-action (status, timing, result/error). `SPEC` is inline JSON, a path to a JSON
-file, or `-` for stdin. Actions use MCP tool names and arguments (see
-`references/mcp-tools.md` -> `batch_actions` for the full spec format); a bare
-JSON array is shorthand for `{ "actions": [...] }`.
-
-| Flag | Default | Description |
-|---|---|---|
-| `--mode` | `sequential` | `sequential` or `parallel` (overrides the spec) |
-| `--continue-on-error` | off | Keep running the remaining actions after a failure (`stopOnError: false`); only explicit `dependsOn` edges on the failed action skip |
-| `--max-parallel` | unlimited | Cap on concurrently running actions |
-| `--save` | | Write the run report as pretty JSON to this file |
-
-Examples:
-```bash
-# Sequential flow: click, wait, then read errors
-tauri-connector batch '{
-  "actions": [
-    { "id": "open", "tool": "webview_interact", "args": { "action": "click", "selector": "@e5" } },
-    { "id": "settle", "tool": "webview_wait_for", "args": { "selector": ".modal", "timeout": 5000 } },
-    { "tool": "read_logs", "args": { "level": "error" } }
-  ]
-}'
-
-# Parallel evidence collection, report saved to a file
-tauri-connector batch flow.json --mode parallel --save report.json
-
-# Bare-array shorthand from stdin
-echo '[ { "tool": "bridge_status" }, { "tool": "ipc_get_backend_state" } ]' \
-  | tauri-connector batch -
-```
-
-- The global `--window-id` becomes the default `windowId` for actions that
-  don't set one in their own `args`.
-- Typed execution and verification failures fail the action. Arbitrary business JSON containing `error` remains data. Report-save failures preserve the business report with `persistenceWarning`.
-- Exits non-zero when any action fails or is skipped, after printing the
-  report.
-- `batch_actions`, `driver_session`, and `workflow_*` lifecycle tools are rejected inside a batch.
-- Batch screenshots default to saved artifacts with compact report references. Explicit `save: false` retains legacy inline base64.
-
----
-
-## Screenshot
-
-```bash
-tauri-connector screenshot [output-path] [FLAGS]
-```
-
-| Flag | Short | Default | Description |
-|---|---|---|---|
-| `--format` | `-f` | `png` | `png`, `jpeg`, `webp` |
-| `--quality` | `-q` | 80 | JPEG/WebP quality (0-100) |
-| `--max-width` | `-m` | | Max width in pixels (maintains aspect ratio). Without it, captures over 16,000,000 pixels are downscaled to fit (`downscale` in the output) |
-| `--selector` | `-s` | | CSS selector or `@eN` ref for element-scoped capture |
-| `--overwrite` | | false | Allow replacing an existing output path |
-| `--output-dir` | | connector artifact dir | Directory for auto-generated names (0.17.7: also honoured with `--source`/`--target`/`--bring-to-front`; created when missing) |
-| `--name-hint` | | `full` | Slug included in generated filenames |
-| `--bring-to-front` | | false | Unminimize, show and focus the window before a protected capture (otherwise a hidden window fails with `window_not_visible`) |
-| `--annotate` | | false | Overlay numbered labels for `@eN` refs from the latest `ai` snapshot |
-
-Examples:
-```bash
-tauri-connector screenshot --name-hint login-before -m 1280  # Auto artifact path
-tauri-connector screenshot /tmp/shot.png                     # If it exists, writes a unique sibling
-tauri-connector screenshot /tmp/shot.png --overwrite          # Explicitly replace that path
-tauri-connector screenshot --selector @e5 --name-hint submit  # Element capture
-tauri-connector snapshot -i && tauri-connector screenshot --annotate --name-hint map
-tauri-connector screenshot /tmp/s.webp -f webp
-tauri-connector screenshot /tmp/s.jpg -f jpeg -q 60
-```
-
-The command prints the final resolved path and `sha256` as JSON. Annotated screenshots also include `annotations`, `snapshotId`, and `refsPath`; artifact manifest rows include `path`, `sha256`, `refsPath`, `snapshotId`, `windowId`, `selector`, `width`, and `height`. Do not assume a reused requested path is the latest capture unless `--overwrite` was used. If the page reports `document.visibilityState` `hidden` (window minimised, occluded or on another space) or a full-window image is a single colour, the JSON output carries `warnings: [{code: "page_hidden", reasons, visibilityState, message}]` and stderr prints `warning: page_hidden: ...`; the image is still returned but may be blank or stale. Bring the app to the front and capture again. When every capture backend fails on a hidden page, the error ends with a `(page_hidden: ...)` hint. When a full-window capture of a visible page comes back as a single colour (for example white while a modal is open), the plugin retakes it from the WebView's own redacted snapshot: the output then reports `artifact.captureSource: "webview_native"` plus `artifact.fallback: {from, to, reason: "uniform_image", outcome}` and stderr prints `note: ... used webview_native instead`. `outcome` is `used`, `also_uniform` (original kept, with the `page_hidden` warning) or `failed` (original kept, with `error`). The window capture only considers this app's own windows.
-
-**Default capture (0.17.4+).** A plain full-window `screenshot` (no `--selector`, no `--annotate`) goes through the same protected pipeline as `--source auto` and MCP rich requests, so CLI, `--source auto` and MCP give the same image and size: the CSS viewport at the page's devicePixelRatio, with `captureSource`, `viewport`, `geometry`, `redaction`, `consistency` and `timings` added next to the legacy `path`/`sha256`/`width`/`height`/`artifact` fields. `auto` tries `webview_native` first because it is the WebView's own redacted snapshot of exactly the CSS viewport: no desktop compositing, no title bar, no other windows, no screen-recording permission, and the same geometry the snapshot refs use. It then tries `window_native`, then `dom_rendering`; `fallbacks` lists what was tried. Only when the protected pipeline itself is unavailable (no inspection token, an older plugin, no backend) does the CLI fall back to the legacy renderer, with a `legacy_renderer` warning. A hidden page or a page that changed mid-capture is reported, never retaken with the legacy renderer.
-
-**What `webview_native` does not show.** WebKit's snapshot API (`WKWebView takeSnapshot`) renders the page's layers itself and skips some compositor-only effects: `backdrop-filter` (frosted glass, blur behind sheets and toolbars) comes out unblurred or transparent, and the native title bar, vibrancy and window shadow are not included. When you need the pixels as the user sees them, use `--source window_native` (MCP `source: "window_native"`), which captures the composited window (it needs screen-recording permission on macOS).
-
-**Hidden windows.** A minimized, fully covered or other-Space window renders no frames, so a protected capture fails with `window_not_visible` naming the remedy instead of returning a blank or stale image. A known locked macOS screen returns `screen_locked` promptly (0.17.9), without suggesting focus. Run `tauri-connector windows focus` (MCP `manage_window(action: "focus")`), or pass `--bring-to-front` (MCP `bringToFront: true`; also on `eval` and `wait`) to let the connector unminimize, show and focus it first. A locked or sleeping screen must be unlocked; the first capture right after `--bring-to-front` can occasionally time out while the window comes up, so retry once.
-
-**Right after a reload.** After a reload or hot reload the capture waits (up to 5 s, within the request timeout) for the new page runtime, then for the viewport to stay unchanged across frames and match the window's logical inner size (up to about 400 ms), so it does not return the old frame or a transient size such as a 1920 px innerWidth. `consistency.viewportSettled: false` means the viewport never settled in that budget (for example a webview that does not fill its window); the capture is still consistent with the probed viewport. If the page reloads during a capture, the plugin and the CLI each retake it (up to 3 attempts, the CLI reconnecting if the reload dropped its connection); when the page keeps changing the error is `page_navigating` (or `capture_context_changed`) with `retryableBeforeDispatch: true`, never `outcome_unknown` / `Connection closed`. A screenshot sent while an `eval` or another tool holds the window waits for it (up to 15 s) instead of failing with `resource_busy`. A background window that does not answer fails fast with `window_not_visible` and is not quarantined.
-
-**0.17.7.** A capture whose document is navigating waits the navigation out (within the request timeout) and, if the page is still navigating at the deadline, fails with `page_navigating` (`retryableBeforeDispatch: true`) instead of `not_dispatched: Target document is navigating`. When another command keeps the window busy past the 15 s queue wait, the error is `resource_busy`, never `capture_timeout` followed by a legacy-renderer fallback. With `--source`/`--target`/`--bring-to-front` the CLI writes the image itself: `--output-dir DIR --name-hint X` saves into `DIR`. An explicit output path that already exists (without `--overwrite`) fails before capture with JSON `{"code":"output_exists","message":...,"stage":"export","path":...}` and a non-zero exit; other write failures use the same shape (`export_failed` / `export_refused`).
-
-**One output shape (0.17.5+).** The default capture and `--source <s>` print the same top-level fields: `path` and `exportedPath` (the written file; both `null` for `--source` without an output path), `sha256`, `width`, `height`, `sizeKb`, `warnings`, and every field of the plugin's capture report: `artifactId` (the protected artifact id), `captureSource`, `sourceSelection`, `storage`, `retainedUntil`, `capturedAt`, `image`, `viewport`, `geometry`, `redaction`, `consistency`, `fallbacks`, `context` and `timings`. The default capture keeps its `artifact` object (CLI manifest row, `artifactId: "shot_..."`). Since 0.17.6 every source also prints `artifact` (`null` for `--source` without an output path), `requestedPath`, `resolvedFromCollision`, `overwrote`, and a top-level `viewportCrop` `{cropped, basis, rectPx, windowPx}`: `basis` is `css_viewport` when the image is exactly the CSS viewport (`webview_native`, `dom_rendering`, a matching `window_native` crop), `client_area` when the window capture was cropped to its client area, `uncropped` for a whole-window image, and `not_reported` only for plugins before 0.17.6. `sourceSelection` is `{requested, order, selected, reason}` and says why the image came from that source: `auto` picked `webview_native` for the reasons above, fell back because earlier sources failed (see `fallbacks`), or the source was requested explicitly (no fallback). Plugins before 0.17.5 do not send `sourceSelection`. **Since 0.17.8 the `artifact` object is identical with and without `--bring-to-front`/`--source`/`--target`:** the same 25 keys, `artifactId`/`id` always `shot_<file stem>` (the CLI manifest id, usable with `artifacts show/compare`; such files are now recorded in the manifest too), and `protectedArtifactId` holding the plugin's `<instance>:artifact:<uuid>` id, which stays the top-level `artifactId`. Before 0.17.8 those flags printed an 11-key `artifact` whose `artifactId` was the protected id. Selector and `--annotate` captures still use the legacy renderer and keep their own fields (`rectCssPx`, `fallback`, `viewportCrop`).
-
-**Large windows are downscaled (0.17.12+).** Every protected capture (the default, `webview_native`, `window_native`, `dom_rendering`, `--bring-to-front`, MCP `webview_screenshot`) returns at most 16,000,000 pixels. A larger capture -- a maximized window on a 6K Retina display is 3008x1692 CSS px at devicePixelRatio 2, i.e. 6016x3384 px -- is masked at full resolution, then downscaled with its aspect ratio kept (to 5333x3000 there) instead of failing with `capture_budget_exceeded: image dimensions`. The result reports `downscale: {applied, reason: "capture_budget", scale, originalPx, imagePx, maxPixels}` and a `capture_downscaled` warning; `geometry.cssToImage` already includes the scale, so mapping CSS rects onto the image stays correct. A smaller `maxWidth` still wins and is not reported as a budget downscale. For full resolution, capture a smaller window or a `target`/selector region. `capture_budget_exceeded` now means only a frame no downscale can fit: a source above 50,000,000 pixels, or an extreme aspect ratio.
-
-`--source window_native` crops the macOS title bar band when the window reports no separate client area. The legacy whole-window fallback (xcap) reports `viewportCrop` (`cropped`, `basis`: `css_viewport`, `client_area` or `uncropped`, `rectPx`, `windowPx`). It crops to the page viewport when the page can report it; while the page is still loading it cannot, so the image may be the whole window with the title bar, and a `viewport_crop_unverified` warning says whether anything was cropped. Retake after the page loads. `--source dom_rendering` needs the app to expose snapdom as a global (`import { snapdom } from '@zumer/snapdom'; window.snapdom = snapdom;`); without it the error is `capture_backend_unavailable` naming that remedy.
-
-### artifacts
-
-List, inspect, prune, and compare screenshot artifacts from the connector manifest.
-
-```bash
-tauri-connector artifacts list --kind screenshot          # --limit/-l caps entries (default 100)
-tauri-connector artifacts list -l 20
-tauri-connector artifacts show shot_...
-tauri-connector artifacts show shot_... --base64
-tauri-connector artifacts compare shot_before shot_after --threshold 0.01
-tauri-connector artifacts prune --keep 50
-tauri-connector artifacts prune --keep 50 --manifest-only
-```
-
-`prune` removes older manifest entries and deletes their files by default. Use `--manifest-only` to rewrite only the registry.
-
----
-
-## Logs & Debugging
-
-### logs
-
-Read console logs from the webview.
-
-```bash
-tauri-connector logs [FLAGS]
-```
-
-| Flag | Short | Default | Description |
-|---|---|---|---|
-| `--lines` | `-n` | 20 | Number of entries |
-| `--filter` | `-f` | | Substring match |
-| `--level` | `-l` | | Comma-separated: `log`, `info`, `warn`, `error`, `debug` |
-| `--pattern` | `-p` | | Regex match |
-
-Each line is `HH:MM:SS.mmm ±HH:MM LEVEL message` in the machine's local time with its UTC offset. Messages are formatted like devtools: `%s %d %i %f %o %O` are substituted, `%c` and its CSS argument are dropped, and `Error` arguments print as `Name: message` plus the stack. `Map`/`Set` print their entries (`Map(2) {"a" => 1,...}`), DOM nodes print as a short summary such as `<body#app.dark>`, React elements as `<Card />`, and framework internals (`__react*`, `_reactInternals`) are skipped; objects are cut off at depth 6 and 50 entries per level, and a message is capped at 16 KB. `logs` pulls entries the page has not pushed yet before reading, so a line logged a moment ago shows up immediately (also for `-p`/`-f`/`-l`). IPC calls appear in `ipc` logs only after `ipc monitor` (or capture) has been started.
-
-Log files (`console.log`, `ipc.log`, `events.log`, `runtime.log` in the connector log directory) start empty on every app launch; the previous run's non-empty files are kept as `<name>.prev.log` (one generation), so `logs` never mixes lines from an earlier session.
-
-### runtime
-
-Read runtime-level frontend captures: window errors, unhandled promise rejections, network failures/statuses, navigation changes, and resource load failures.
-
-```bash
-tauri-connector runtime -n 100 --kind network --pattern "500|timeout"
-tauri-connector runtime -l error --since-mark mark_...
-tauri-connector clear runtime
-```
-
-| Flag | Short | Default | Description |
-|---|---|---|---|
-| `--lines` | `-n` | 100 | Number of entries |
-| `--kind` | `-k` | | Comma-separated kinds: `network`, `window_error`, `unhandledrejection`, `navigation`, `resource_error` |
-| `--level` | `-l` | | Comma-separated levels: `error`, `warn`, `info` |
-| `--pattern` | `-p` | | Regex match on the serialized entry |
-| `--since` | | | Epoch ms filter |
-| `--since-mark` | | | Debug mark id from `debug mark` |
-
-### debug
-
-Create marks and collect bundled debug context.
-
-```bash
-tauri-connector debug mark before-login-click
-tauri-connector debug snapshot --dom --screenshot --logs --ipc --events --runtime
-tauri-connector debug snapshot --runtime --since-mark mark_...
-```
-
-`debug snapshot` flags:
-
-| Flag | Description |
-|---|---|
-| `--dom`, `--screenshot`, `--logs`, `--ipc`, `--events`, `--runtime` | Sections to include (each off unless passed) |
-| `--since <epoch-ms>`, `--since-mark <id>` | Only captures after a timestamp or a `debug mark` |
-| `--max-tokens <n>` | Inline token budget for the DOM snapshot |
-| `--screenshot-name-hint <slug>` | Name hint for the saved screenshot artifact |
-
-### act
-
-Perform an action, wait for a visible result, and collect fresh evidence in one call.
-
-```bash
-tauri-connector act <action> [target] [text...] [FLAGS]
-tauri-connector act click @e5 --wait-text Success --screenshot --logs --ipc --runtime
-tauri-connector act fill @e3 "user@example.com" --wait-selector ".valid" --dom
-tauri-connector act press Enter --wait-selector ".submitted" --runtime
-tauri-connector act drag @e3 --target-selector @e7 --wait-selector ".dropped"
-```
-
-| Arg / flag | Default | Description |
-|---|---|---|
-| `action` | | `click`, `fill`, `type`, `press`, `drag`, `hover` |
-| `target` | | Selector or `@eN`; for `press`, the key name when `--key` is omitted |
-| `text` | | Text for `fill` / `type` |
-| `--key` | | Explicit key for `press` |
-| `--target-selector` | | Drag destination selector or `@eN` |
-| `--wait-selector`, `--wait-text` | | Condition expected after the action |
-| `--timeout` | 5000 | Wait timeout in ms |
-| `--dom`, `--screenshot`, `--logs`, `--ipc`, `--runtime` | off | Evidence to collect after the wait |
-
-The response carries `verdict`: `failed` when the action or the wait failed, `inconclusive` when no `--wait-selector`/`--wait-text` was given, `passed` otherwise. Inside `batch`, a `failed` verdict fails the action (`postcondition_failed`).
+`tauri-connector pointed` prints the element that the user marked last with Alt+Shift+Click in the app. Reading it also clears it. The app does not get this click if a connector command ran in the last 5 minutes; otherwise it does.
 
 ### eval
 
-Execute arbitrary JavaScript and print the result.
-
 ```bash
-tauri-connector eval <script>
-tauri-connector eval --timeout 120000 "await longTask()"
+tauri-connector eval "document.title"
+tauri-connector eval "const rows = document.querySelectorAll('tr'); rows.length"
+tauri-connector eval --timeout 120000 "await loadAll(); return document.title"
 ```
 
-The script may be an expression, a statement list whose last expression is printed (`eval "const n = document.querySelectorAll('li').length; n * 2"`), or an async function body with `return`/`await`; expressions are tried first, so existing scripts keep their meaning. An async body without `return` (0.17.7+) returns its last top-level expression like devtools: `eval 'await load(); document.title'` prints the title (0.17.6 printed `null`). Under a page CSP that blocks `unsafe-eval` that rewrite is unavailable, so add an explicit `return` there.
+The script is an expression, statements whose last expression is the result, or the body of an async function. The details and the possible failures are under [`webview_execute_js`](mcp-tools.md#webview_execute_js). `--timeout` is the deadline in milliseconds (default 30000, at most 600000). `--bring-to-front` shows and focuses the window first. A script counts as a possible change, so use `get` or `find` when you only want to read.
 
-`--bring-to-front` (0.17.4+) runs `windows focus` on the target window first, for apps that sit in the background. A minimized, hidden or covered window that fails with `window_not_visible` names this flag (and `windows focus`) in the message.
+## Act on the page
 
-`--timeout <ms>` sets the page-side deadline (default 30000, max 600000); the CLI waits 5 s longer so the plugin's typed timeout, with its requestId, always arrives. An empty script is rejected before anything is sent. A read-only promise (no IPC or write observed) still pending at the deadline fails with `execution_timeout` and releases the window. A script that may have dispatched IPC or a write, or a page that never answers, leaves the outcome unknown and quarantines the window until its late result settles it or `resources release` -- see `resources`.
+| Command | What it does |
+|---|---|
+| `click <target>`, `dblclick <target>` | Clicks the centre of the element with the full sequence of pointer and mouse events |
+| `hover <target>` | Runs JavaScript hover handlers. CSS `:hover` styles do not apply |
+| `focus <target>` | Focuses the element |
+| `fill <target> <text>` | Replaces the value of a field, or the text of a `contenteditable` element. An empty text clears it |
+| `type <target> <text>` | Types key by key at the caret; a field without the focus gets the text at its end. Works in Monaco too, where `fill` is refused |
+| `press <key>` | A key or combination in the focused element: `Enter`, `Escape`, `Meta+z`, `Control+Shift+ArrowLeft`. `Enter` submits a form or clicks the focused button, like a real key |
+| `check <target>`, `uncheck <target>` | Checkbox, radio button or switch. Clicks only if the state differs, and fails if the state does not change |
+| `select <target> <value...>` | Chooses options of a `<select>` by value or label |
+| `scroll [direction] [pixels]` | Default `down 300`; also `up`, `left`, `right`. With `--selector <target>` it scrolls that element or its nearest scrollable ancestor. Without it: the container in the middle of the window, else the one with the focus, else the page. If that one is already at its end, the next scrollable container around it moves instead, or the page: see `container` in the result |
+| `scrollintoview <target>` | Moves the element to the middle of the window. Fails if it stays hidden |
 
-### resources
+All of them run the same actions as the MCP tools. What they report and when they refuse is under [Acting on the page](mcp-tools.md#acting-on-the-page).
 
-List or release resource quarantines. An operation whose outcome is unknown (an eval or interaction that timed out or lost its connection, or a throw with `effect: possible`) quarantines its scopes; later commands fail with `resource_busy`, whose message names the quarantining requestId and reason.
+If the app no longer knows a ref, the CLI looks in the page for the element that it stored with it. It acts on this element or fails with `stale_ref`. It never uses an old selector, which may match another element now.
+
+### drag
 
 ```bash
-tauri-connector resources                       # quarantined requestIds, reasons, scopes, recent late results
-tauri-connector resources release <requestId>   # lift one after checking the app
-tauri-connector resources release --all
+tauri-connector drag @e3 @e7
+tauri-connector drag "#card" "400,300" --steps 20 --duration 500
+tauri-connector drag "[draggable]" ".trash" --strategy html5dnd
 ```
 
-A quarantine lifts in three ways: the page later reports the timed-out request finished (success, or a throw with `effect: none`), an explicit `tauri-connector resources release <requestId>` / `--all` (MCP `resources` action=release) after you have checked the app, or an app restart. A timed-out request keeps listening for its page result for 10 minutes; a late success or effect-free failure lifts its quarantine automatically and appears under "late result". A late failure with possible effects keeps it. Since 0.17.8 a quarantine also expires on its own 60 s after it was set (checked on the next acquire or `resources` listing, which is the only thing a listing changes), so a stale one cannot block the app for the rest of the session; the expiry is recorded as an `expired` late result. `resources` prints the time left as `expires in Ns`. Each request appears once in the late-result history (a repeat settlement refreshes its line and never downgrades a settled outcome to `lost`); identical lines from older plugins print once with an `(xN)` count.
+The target can also be a point in the window, `"x,y"`. `-s`, `--steps` is the number of move events (10), `-d`, `--duration` the total time in milliseconds (300).
 
-### state
+`--strategy` is `pointer` (pointer and mouse events), `html5dnd` (HTML5 drag events) or `auto` (default), which chooses `html5dnd` if the element or one around it is `draggable`. [Which library needs which](debug-playbook.md#7-drag-and-drop-does-not-work).
 
-Print app metadata: name, version, debug/release, OS, arch, window list.
+### locator
+
+Finds an element by meaning and can act on it. No ref is needed.
 
 ```bash
-tauri-connector state
+tauri-connector locator --role button --name Save --action click
+tauri-connector locator --label Email --action fill --value ann@example.com
+tauri-connector locator --test-id total --action text
 ```
+
+`--role`, `--name`, `--text`, `--label`, `--placeholder`, `--alt`, `--title` and `--test-id` must all match the same element. `--exact` compares the whole text. `--first`, `--last` and `--nth <n>` choose one of several matches. `--action` is `click`, `double-click`, `hover`, `focus`, `fill`, `type`, `select`, `check`, `uncheck`, `scroll-into-view` or `text`. `fill`, `type` and `select` need `--value`. See [`webview_locator`](mcp-tools.md#webview_locator).
 
 ### wait
 
-Wait for selector state, text content, URL glob, load state, or a JavaScript condition (polls every 100ms). Multiple conditions are combined.
+```bash
+tauri-connector wait ".toast" --state visible --timeout 10000
+tauri-connector wait --text "Saved"
+tauri-connector wait ".spinner" --state detached
+tauri-connector wait --url "**/settings*" --load-state load
+tauri-connector wait --fn "window.appReady === true"
+```
+
+All given conditions must hold at the same time. For `--text`, hidden text counts too. `--state` is `attached` (default), `detached`, `visible`, `hidden`, `enabled` or `editable`. `--load-state` is `domcontentloaded` or `load`; `interactive` and `complete` mean the same two. `--timeout` is 5000 ms. `--bring-to-front` shows and focuses the window first.
+
+If the time runs out, the command fails with `condition_timeout` and exits 1. See [`webview_wait_for`](mcp-tools.md#webview_wait_for).
+
+### act
+
+Acts, waits for the result, and collects what was logged since the action.
 
 ```bash
-tauri-connector wait [selector] [FLAGS]
+tauri-connector act click @e5 --wait-text Saved --logs --ipc --runtime
+tauri-connector act fill @e3 "ann@example.com" --wait-selector ".valid" --dom
+tauri-connector act press Enter --wait-selector ".submitted" --screenshot
+tauri-connector act drag @e3 --target-selector @e7 --wait-selector ".dropped"
+```
+
+The action is `click`, `fill`, `type`, `press`, `hover` or `drag`. `act press Enter` presses the key in the focused element, `act press @e3 --key Enter` in that one. `--wait-selector` and `--wait-text` name the expected result, `--timeout` (5000) how long to wait for it. `--dom`, `--screenshot`, `--logs`, `--ipc` and `--runtime` choose the evidence.
+
+`verdict` is `passed`, `failed`, or `inconclusive` if there was no condition to wait for or it could not be checked. More: [`webview_act_and_verify`](mcp-tools.md#webview_act_and_verify).
+
+## Screenshots and artifacts
+
+```bash
+tauri-connector screenshot /tmp/form.png
+tauri-connector screenshot --name-hint login -m 1280          # the CLI chooses the file name
+tauri-connector screenshot -s @e5 --name-hint submit          # one element
+tauri-connector snapshot -i && tauri-connector screenshot --annotate
+tauri-connector screenshot /tmp/window.png --source window_native --bring-to-front
 ```
 
 | Flag | Default | Description |
 |---|---|---|
-| `--text` | | Text to wait for (NBSP/whitespace-normalised; also matches DOM text hidden from `innerText`, field values and same-origin iframes) |
-| `--url` | | Glob pattern matched against `location.href` |
-| `--load-state` | | `domcontentloaded` or `load`; `networkidle` returns `unsupported_condition` |
-| `--fn` | | JavaScript expression/function/body that returns truthy |
-| `--state` | `attached` (applied by the plugin when omitted) | Selector state: `attached`, `detached`, `visible`, `hidden` |
-| `--timeout` | 5000 | Timeout in ms |
-| `--bring-to-front` | false | Unminimize, show and focus the window first (0.17.4+) |
+| `[path]` | | A file ending in `.png`, `.jpg` or `.webp`, which also decides the format. Other picture types, such as `.gif`, are refused. Any other path is a directory, in which the CLI chooses the file name. Without a path it uses `--output-dir` or the app's artifact directory |
+| `--name-hint` | | Part of a file name that the CLI chooses |
+| `--overwrite` | off | Replace an existing file. Without it the picture gets another name beside that file |
+| `-f`, `--format` | `png` | `png`, `jpeg`, `webp`, if the path does not decide it |
+| `-q`, `--quality` | 80 | 1 to 100, for JPEG only |
+| `-m`, `--max-width` | | In pixels. The aspect ratio is kept |
+| `-s`, `--selector` | | One element, as ref or CSS selector |
+| `--target` | | Instead of `--selector`: a strict locator as JSON, for example `'{"by":"role","value":"dialog"}'` |
+| `--annotate` | off | Draw a label on each element in the picture whose `@eN` is from the last `snapshot -i` of the whole page, or from a later read such as `find`. Elements that are new since then have none yet. With a plugin up to 0.17.12, a label can be drawn on another element than `annotations` says. The CLI names these refs in a warning, and they fail with `stale_ref` |
+| `--source` | `auto` | `webview_native`, `window_native`, `dom_rendering`: [what they show](mcp-tools.md#webview_screenshot) |
+| `--bring-to-front` | off | Unminimize, show and focus the window first. A hidden window draws nothing and fails with `window_not_visible` |
 
-Examples:
-```bash
-tauri-connector wait ".loaded" --state visible --timeout 10000
-tauri-connector wait --url "**/settings*" --load-state load
-tauri-connector wait --fn "window.__APP_READY__ === true"
-tauri-connector wait ".toast" --state hidden
-```
+Two more flags change nothing: `--redaction required` is always in force, and `--allow-window-preparation` is always refused.
 
-A standalone `wait` prints `{ "found": false, "timeout": true, ... }` and exits 0 on timeout (only transport errors exit 1), so check `found` in scripts. Inside `batch` the same timeout is a failure (`condition_timeout`): the action fails, its dependents skip, and the batch exits non-zero.
+Read `path` in the output: it is where the picture really is. The output also has `sha256`, `width`, `height`, `sizeKb`, `warnings`, `captureSource`, `viewport`, `viewportCrop`, `downscale` and `artifact`. `artifact.artifactId` (`shot_...`) is the id for the commands below. `viewportCrop.basis` says what the picture shows: `css_viewport` (exactly the page), `client_area` (the window without its title bar), `uncropped` (the whole window) or `not_reported` (old plugin).
 
-### locator
+If the page changes or reloads during the capture, the picture is taken again. If something keeps moving, you get the picture with the warning `page_changed_during_capture`. If the page keeps reloading, the command fails with `page_navigating` or `capture_context_changed`; try again when it is quiet. If the page does not answer, `screenshot` without `--selector`, `--target`, `--annotate` and `--source` takes a plain picture of the window, in which nothing is blacked out, with the warning `legacy_renderer`. What is blacked out otherwise, and what else can go wrong: [`webview_screenshot`](mcp-tools.md#webview_screenshot).
 
-Find by semantic locator and optionally act on the matched element. Use this when `@eN` refs are unavailable or stale.
+### artifacts
 
 ```bash
-tauri-connector locator --role button --name "Save" --action click
-tauri-connector locator --label Email --action fill --value user@example.com
-tauri-connector locator --text "Sign in" --exact --first
-tauri-connector locator --test-id submit --action click
+tauri-connector artifacts list --kind screenshot -l 20
+tauri-connector artifacts show <id>                      # what it is, and its file
+tauri-connector artifacts compare <before> <after> --threshold 0.01
+tauri-connector artifacts prune --keep 50
 ```
+
+- `show` and `compare` take ids, or paths of files. `show` knows only files in the list.
+- `compare` prints how much differs, and `passed`, which says whether that is at most `--threshold` (0 to 1, default 0). If it is more, the exit code is 1. Take both pictures with the same source, format and size.
+- `prune` removes the older entries and their files. `--kind` limits it to one kind, `--manifest-only` keeps the files.
+- The picture that belongs to an element picker's result is only in the app's memory. `show <id> --save` writes it to a file.
+
+## Element picker
+
+The user points at an element in the app and confirms it. If the app has a workflow token, set `TAURI_CONNECTOR_WORKFLOW_TOKEN`.
+
+```bash
+tauri-connector select-element --request-key pick-1      # start, and wait up to 10 s
+tauri-connector picker get <picker-id> --wait-ms 10000   # exit code 2: not chosen yet, ask again
+tauri-connector picker cancel <picker-id>
+```
+
+`picker start` starts it without waiting. Both start commands take `--timeout-ms` (how long the picker stays open, 5000 to 120000, default 60000), `--wait-ms` (0 to 10000), `--no-screenshot`, and `--screenshot-source` with the values of `--source`.
+
+Exit code 0 means selected, or a successful `cancel`; 2 means still open; 1 is everything else, including an expired picker. If the answer to a start is lost, start again with the same `--request-key` and options and you get the same picker. The result is described under [`webview_select_element`](mcp-tools.md#webview_select_element).
+
+## Logs and debug context
+
+```bash
+tauri-connector logs -n 100 -l error,warn
+tauri-connector runtime -l error --kind network
+tauri-connector logs --previous                           # the run before the last restart
+tauri-connector debug mark before-save                    # prints markId
+tauri-connector runtime --since-mark <markId>
+tauri-connector debug snapshot --dom --logs --runtime --ipc --events --screenshot
+tauri-connector clear logs
+```
+
+| Command | Flags |
+|---|---|
+| `logs`: console output of the window | `-n`, `--lines` (20), `-l`, `--level`, `-f`, `--filter`, `-p`, `--pattern`, `--since-mark`, `--previous` |
+| `runtime`: uncaught errors, failed requests, navigation | `-n`, `--lines` (100), `-k`, `--kind`, `-l`, `--level`, `-p`, `--pattern`, `--since`, `--since-mark`, `--previous` |
+| `debug mark [label]` | |
+| `debug snapshot`: several of these in one answer | `--dom`, `--screenshot`, `--logs`, `--ipc`, `--events`, `--runtime`: what to include, all off by default. `--since`, `--since-mark`, `--max-tokens`, `--screenshot-name-hint` |
+| `clear <what>` | `logs`, `ipc`, `events`, `runtime` or `all` |
+
+`--level` and `--kind` take lists with commas. `--pattern` is a regular expression and `--filter` a substring; both look at the whole stored entry. `--previous` reads what the same executable logged in its last finished run, for example before a crash; it cannot be combined with `--since-mark`, because marks belong to the present run, and `runtime --previous` takes `--kind` or `--pattern`, not both. The rules are the same for all logs: [Filters](mcp-tools.md#filters).
+
+`logs` prints one line per message: `14:03:21.250 -06:00 ERROR message`, in local time with its offset from UTC. The screenshot of `debug snapshot` and `act` is a JPEG file, whose path is in the output. If entries or a whole part are missing, stderr says which and why. That does not change the exit code.
+
+## IPC and events
+
+```bash
+tauri-connector ipc exec greet -a '{"name":"Ann"}'
+tauri-connector ipc monitor                               # record from now on
+tauri-connector ipc captured -p "save_" -l 50
+tauri-connector ipc unmonitor
+tauri-connector events listen order-saved,order-failed
+tauri-connector events captured -p "order"
+tauri-connector events stop
+tauri-connector emit order-saved -p '{"id":7}'
+```
+
+| Command | Flags |
+|---|---|
+| `ipc exec <command>`: call a Tauri command as the page would | `-a`, `--args`: JSON object. `--timeout`: milliseconds (15000, at most 600000) |
+| `ipc monitor`, `ipc unmonitor`: record the IPC calls of one window | |
+| `ipc captured` | `-f`, `--filter`, `-p`, `--pattern`, `--since` (milliseconds since 1970), `--since-mark`, `--previous`, `-l`, `--limit` (100) |
+| `events listen <names>`, `events stop` | Names with commas. Both apply to the whole app, or to one window if you give `--window-id` |
+| `events captured` | `-p`, `--pattern`, `--since`, `--since-mark`, `--previous`, `-l`, `--limit` (100) |
+| `emit <event>`: to all windows | `-p`, `--payload`: any JSON |
+
+If the command's Rust code returns an error, `ipc exec` exits 1. The command may still have changed something.
+
+### Capture sessions
+
+A session of your own, which other clients and `clear` do not touch:
+
+```bash
+tauri-connector ipc capture start --commands save_order --result-policy preview
+tauri-connector ipc query <session-id> --phase failed
+tauri-connector ipc capture status <session-id>
+tauri-connector ipc capture stop <session-id>
+```
+
+`start` takes `--result-policy` and `--argument-policy` (`metadata` by default, or `preview`), `--commands` (a list with commas) and `--follow-pages`. `query` takes `--cursor`, `--invocation-id`, `--phase` (`started`, `succeeded`, `failed`), `--limit` (100, at most 500) and `--max-bytes` (32768). What the policies show and what a query proves: [`ipc_capture`](mcp-tools.md#app-identity-health-and-ipc-capture-sessions).
+
+## Windows and app state
+
+| Command | Prints |
+|---|---|
+| `windows` | The windows with label, title and state |
+| `windows focus` | Unminimizes, shows and focuses the window (`--window-id`). It does not need the page, so it works when page commands fail with `window_not_visible`. `focused: false`: the system refused the focus |
+| `resize <width> <height>` | New size in logical pixels |
+| `state` | App name, version, Tauri version, debug or release, system, windows |
+| `identity` | Which app answers: app id, versions, project, process instance |
+| `bridge` | Which windows have a connected page, and scripts that are still running |
+| `runtime-health` | Socket, bridge and page, checked one by one. `--depth` is `transport`, `bridge` or `runtime` (default), `--timeout-ms` 100 to 10000 (2000) |
+| `resources` | What a `resource_busy` error refers to: running commands (`active ...`, not from plugins up to 0.17.12) and quarantines with their request id, reason and the time left. Also late results. `resources release <requestId>` or `resources release --all` ends a quarantine: [check the app first](troubleshooting.md#busy-windows-and-quarantines) |
+
+## Workflows
+
+Sends known steps to the app, which runs them. Set `TAURI_CONNECTOR_WORKFLOW_TOKEN`; only `capabilities` works without it. The format of a spec and the fields of a report are in [mcp-tools.md](mcp-tools.md#workflow-tools).
+
+```bash
+tauri-connector workflow capabilities
+tauri-connector workflow run steps.json --wait-ms 30000
+tauri-connector workflow get <runId> --include evidence
+tauri-connector workflow get <runId> --evidence-id <id> --offset 0
+tauri-connector workflow cancel <runId>
+tauri-connector workflow resume <runId> --expected-revision 7 --checkpoint-id <id> --intent reconcile
+```
+
+- `run` takes a file, inline JSON, or `-` for stdin. `--wait-ms` (0 to 30000, default 1000) is how long the command waits for the result. The run itself continues in the app. A spec without `windowId` uses `--window-id`; a `windowId` in the spec or in a step wins.
+- `get` takes `--cursor`, `--include` (`steps`, `events`, `evidence`), and `--evidence-id` with `--offset` to read one piece of evidence in parts. It never acts.
+- `cancel` sends no further steps. Nothing is undone.
+- `resume` needs all three flags, with the values from the latest report.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Completed, and neither the goal nor the verdict failed |
+| 1 | Failed or cancelled, or the request was rejected |
+| 2 | Queued, running, paused, interrupted, or the verdict is inconclusive |
+
+A code other than 0 does not prove that nothing happened. If the answer to `run` is lost, send the identical file again, with the same `--window-id`: the app knows its [`runKey`](mcp-tools.md#spec) and gives you the run that exists. For another window it answers `run_key_conflict`.
+
+## Batch
+
+```bash
+tauri-connector batch flow.json --mode parallel --save report.json
+echo '[{"tool":"bridge_status"},{"tool":"read_logs","args":{"level":"error"}}]' | tauri-connector batch -
+```
+
+Runs a list of MCP tool calls and prints one report. The argument is a file, inline JSON or `-` for stdin: an object as for [`batch_actions`](mcp-tools.md#batch_actions), or only the array of actions.
 
 | Flag | Description |
 |---|---|
-| `--role`, `--text`, `--label`, `--placeholder`, `--alt`, `--title`, `--test-id` (alias `--testid`) | Primary locator |
-| `--name` | Accessible name. Alone it matches exposed elements by name; with other filters it narrows them. A miss lists the names the other filters found (`candidates`) |
-| `--exact` | Exact text/name match |
-| `--first`, `--last`, `--nth` | Match selection |
-| `--action` | `click`, `fill`, `type`, `hover`, `focus`, `check`, `uncheck`, `text` |
-| `--value` | Value for `fill` or `type` |
+| `--mode` | `sequential` (default) or `parallel` |
+| `--continue-on-error` | Also run the remaining actions after a failure, except those that depend on the failed one |
+| `--max-parallel` | How many actions may run at once |
+| `--save` | Also write the report to this file |
 
-### clear
+Actions without a `windowId` use `--window-id`. The command exits 1 if any action failed or was skipped.
 
-Clear log files.
+## Commands that need no app
 
-```bash
-tauri-connector clear <target>
+### status
+
+`tauri-connector status` lists every app it can find, one per line, and the one that other commands would use:
+
+```
+connected: 127.0.0.1:9555 (PidFile) project="shop" app=Shop id=com.example.shop plugin=0.18.0
+instances:
+  ready 127.0.0.1:9555 pid=4711 project="shop" app=Shop id=com.example.shop plugin=0.18.0 file=/src/shop/src-tauri/target/.connector.json
 ```
 
-`target`: `logs`, `ipc`, `events`, `runtime`, `all`
+| State | Meaning |
+|---|---|
+| `ready` | It answers |
+| `unresponsive` | The app runs, but did not answer within 1.5 s. It may be busy or paused in a debugger. Try again |
+| `stale` | The app that wrote the file is gone, or no longer uses the port |
+| `failed` | The app runs, but its connector did not start. The reason is in the next line, usually a port that is taken |
+| `unauthorized` | It needs the workflow token to say who it is |
+| `legacy_plugin` | Its plugin is too old to say who it is |
 
----
-
-## IPC Commands
-
-### ipc exec
-
-Execute a Tauri IPC command.
-
-```bash
-tauri-connector ipc exec <command> [-a <json-args>]
-```
-
-### ipc monitor / unmonitor
-
-Start or stop IPC call monitoring in the window selected by the global `--window-id` (default `main`). The response reports `desired`/`applied` for that window and the command fails with `observation_failed` if its page never acknowledges; monitor each window you care about separately.
-
-```bash
-tauri-connector ipc monitor
-tauri-connector ipc unmonitor
-```
-
-### ipc captured
-
-View captured IPC calls.
-
-```bash
-tauri-connector ipc captured [FLAGS]
-```
-
-| Flag | Short | Default | Description |
-|---|---|---|---|
-| `--filter` | `-f` | | Substring match on command |
-| `--pattern` | `-p` | | Regex match |
-| `--since` | | | Epoch ms filter |
-| `--limit` | `-l` | 100 | Max entries |
-
----
-
-## Event Commands
-
-### emit
-
-Emit a Tauri event.
-
-```bash
-tauri-connector emit <event-name> [-p <json-payload>]
-```
-
-### events listen
-
-Start listening for specific Tauri events.
-
-```bash
-tauri-connector events listen <events>
-```
-
-`events`: comma-separated event names (e.g., `user:login,app:error`)
-
-### events captured
-
-View captured events.
-
-```bash
-tauri-connector events captured [FLAGS]
-```
-
-| Flag | Short | Default | Description |
-|---|---|---|---|
-| `--pattern` | `-p` | | Regex match |
-| `--since` | | | Epoch ms filter |
-| `--limit` | `-l` | 100 | Max entries |
-
-### events stop
-
-Stop listening for events.
-
-```bash
-tauri-connector events stop
-```
-
----
-
-## Window Management
-
-### windows
-
-List all open windows, or bring one to the front.
-
-```bash
-tauri-connector windows                      # list (same as `windows list`)
-tauri-connector windows focus [--window-id <id>]   # 0.17.4+: unminimize, show and focus natively
-```
-
-`windows focus` works through the native window, not the webview, so it succeeds even when the page is hidden and every webview call times out (`window_not_visible`, `capture_not_ready: render_frame_timeout`). It prints `{windowId, focused, visible, minimized, focusError}`. On macOS (0.17.8+) it also activates the app and orders the window front, retrying once if the window is not focused after 400 ms, so the window comes in front of whichever app was frontmost; `focused: false` after that means macOS refused activation (for example another app holds a modal session). A locked or sleeping screen still renders nothing until it is unlocked. It needs tauri-plugin-connector 0.17.4+ in the app; older plugins answer with an unknown-variant error and a hint.
-
-### resize
-
-Resize a window.
-
-```bash
-tauri-connector resize <width> <height> [--window-id <id>]
-```
-
----
-
-## Utility
-
-### update
-
-Check for or install CLI updates from GitHub Releases.
-
-```bash
-tauri-connector update [--check]
-```
-
-### examples
-
-Print usage examples.
-
-```bash
-tauri-connector examples
-```
+If no app can be selected, the reason follows `connected: none`, and the exit code is 1. `status` also warns when several `tauri-connector` binaries with different versions are installed, when the CLI and the app's plugin differ, when the local Homebrew formula is old, and when the screen is locked. With `--json` the fields are `resolved`, `resolveError`, `instances`, `versionWarnings` and `screenLocked`.
 
 ### doctor
 
-Diagnose the current project's tauri-connector setup. Walks `src-tauri/`, the
-frontend `package.json`, `.mcp.json`, and the runtime `.connector.json` PID
-file, then probes the WebSocket + MCP ports. Each missing piece is reported
-with a concrete Fix line, and `--json` includes a top-level `fixes` array for
-CI/reporting. Exits non-zero when one or more required checks fail.
+`tauri-connector doctor`, run in the project directory, checks the whole setup and prints a `Fix:` line for each problem.
 
-```bash
-tauri-connector doctor                     # full checklist
-tauri-connector doctor --no-runtime        # skip live WS/MCP probes
-tauri-connector doctor --json              # machine-readable output
-```
+- **Environment**: the CLI's version, other copies of it on this computer, and the project that was found
+- **Plugin Setup**: the plugin dependency and its feature, the registration in the Rust code, the capability, the dev script, and optional frontend parts. The app itself has to depend on the plugin, also if a helper crate registers it. Then the conditions on the app's calls of that crate count too. The code that adds the capability needs the same condition as the plugin
+- **Runtime**: the app that every other command would use, whether it is the app of this project, its `.connector.json`, ports and plugin version. An app of another project is a failure, also if both are in one Cargo workspace. If `doctor` cannot tell, it warns. An app that runs but does not answer is a failure too. The flags and variables that [choose an app](#which-app-a-command-uses) count here too. If the flags name an app of another project, the files of that project are checked. `--no-runtime` leaves this section out, for example in CI
+- **Integration**: the connector's entries in `.mcp.json` and `~/.claude.json`, the hook, and the copies of this skill in the project and in the home folder. For a copy that is older than the CLI it prints the command that replaces it, scripts included
 
-What it verifies:
-- `tauri-plugin-connector` in `src-tauri/Cargo.toml`
-- plugin registered via `tauri_plugin_connector::init()` (or `ConnectorBuilder`) in `lib.rs`/`main.rs`
-- `"connector:default"` permission in any file under `src-tauri/capabilities/`
-- `app.withGlobalTauri: true` in `src-tauri/tauri.conf.json`
-- `@zumer/snapdom` in root `package.json` (any dependency bucket)
-- `.mcp.json` registers `tauri-connector`; a legacy SSE entry (`"type": "sse"` or an `/sse` URL) warns with the exact `{ "type": "http", "url": "http://127.0.0.1:<port>/mcp" }` replacement
-- the `.mcp.json` port belongs to this project's app (0.17.5+): fails when the MCP server there reports a different app id than `tauri.conf.json` `identifier`, or when the project's live PID file says this app serves MCP on another port; the Fix gives this app's URL or how to find and pin it with `ConnectorBuilder::mcp_port_range(...)`. The owner comes from the plugin's MCP initialize `_meta["dev.tauri-connector/app"]` (`appId`, `appName`, `pid`, `pluginVersion`; omitted when the host sets a workflow token)
-- `.connector.json` PID file + live WS ping + MCP Streamable HTTP initialize POST
-- fix lines use the ports the app actually bound (0.17.7+): `.mcp.json` snippets name the MCP port from `.connector.json` (else `TAURI_CONNECTOR_MCP_PORT`, else 9556), and the "no webview bridge clients" fix names the bridge port from `.connector.json` or this shell's effective `TAURI_CONNECTOR_BRIDGE_PORT` / `_BRIDGE_PORT_RANGE` (default 9300-9400)
-- the global `--pid-file PATH` (0.17.7+) points doctor at a `.connector.json` outside the usual `src-tauri/target` locations
-- PID liveness, runtime metadata/log_dir, JSONL log files, bridge status, runtime/artifact/debug WS commands
-- MCP Streamable HTTP lifecycle: initialize 200, notification 202 empty body, ping 200, GET /mcp 405, DELETE 204
-- `.claude/` auto-detect hook installation (optional; `Fix:` points at `tauri-connector hook install`)
-- installed local skill docs (`~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`) match the CLI-bundled copies (warn only)
+`✓` is fine, `!` a warning, `✗` a failure and `-` only information. Nothing but a failure makes it exit 1.
+
+`--json` prints the same as data, with all repairs in `fixes`, the running app in `app` and the kind of setup in `setup_pattern` ([SETUP.md](../SETUP.md#without-a-cargo-feature)).
 
 ### hook
 
-Install or remove the Claude Code auto-detect hook: a `UserPromptSubmit` hook wired into `.claude/settings.local.json` that announces the connector tools on each prompt while the app's `.connector.json` PID file is live, and stays silent otherwise.
+`tauri-connector hook install` adds a `UserPromptSubmit` hook to `.claude/settings.local.json` in the current directory. While the project's app runs, Claude Code then sees its ports and the connector tools with each prompt. Run it again after you moved the project; it repairs the existing entry. If only the repository's `.claude/settings.json` runs the hook, it adds no second entry and only writes the script. `tauri-connector hook remove` takes the hook out of both files. Other settings stay as they are. If a command of yours runs the script and does something else too, both commands stop, change nothing, and name the file and the command. On Windows the hook does not find the app and prints nothing.
+
+### skills
+
+The CLI contains these documents in the version that fits it.
 
 ```bash
-tauri-connector hook install
-tauri-connector hook remove
+tauri-connector skills list
+tauri-connector skills get cli-commands            # print one
+tauri-connector skills path mcp-tools              # write it to a cache directory and print the path
 ```
+
+### update
+
+`tauri-connector update` downloads the newest release and replaces the CLI binary, after a check that the new one runs. `--check` only looks. On Windows the old version stays beside it as `tauri-connector.old` until the next update. It does not update `tauri-connector-mcp` or the plugin in your app. If you installed with Homebrew, use `brew update && brew upgrade tauri-connector`.
+
+## Bun scripts
+
+Small scripts for places where neither MCP nor the CLI is available. They need `bun` and nothing else, and lie in `scripts/` next to `SKILL.md`:
+
+```bash
+SCRIPTS=<directory of SKILL.md>/scripts
+bun run $SCRIPTS/snapshot.ts
+bun run $SCRIPTS/click.ts "#save"
+```
+
+| Script | Arguments |
+|---|---|
+| `snapshot.ts` | `[mode] [selector]`, `--max-tokens <n>`, `--no-split`, `--no-react`, `--no-portals`. The mode is `ai` (default), `accessibility` or `structure` |
+| `find.ts`, `click.ts`, `hover.ts` | `<selector> [strategy]`: `css` (default), `xpath` or `text`. `hover.ts --off` leaves the element |
+| `fill.ts` | `<selector or @ref> <text>`, `--window <label>` |
+| `drag.ts` | `<selector> <selector or x,y>`, `--steps`, `--duration`, `--strategy` |
+| `wait.ts` | `<selector> [milliseconds]`, or `<text> --text [milliseconds]`. Default 10000 |
+| `eval.ts` | `<script>`, `--timeout <milliseconds>` |
+| `screenshot.ts` | `[path] [max width]`. Default `/tmp/screenshot.png` and 1280. The extension decides the format |
+| `logs.ts` | `[lines] [filter]`, `--level`, `--pattern` |
+| `events.ts` | `listen <a,b>`, `captured` with `--pattern`, `--since`, `--limit`, or `stop` |
+| `state.ts`, `windows.ts [label]` | App state; windows |
+| `resources.ts` | `[list]`, `release <requestId>`, `release --all` |
+| `workflow.ts` | `capabilities`, or `run`, `get`, `cancel`, `resume` with the MCP arguments as JSON or `@file.json`: `workflow.ts run '{"spec": {...}}'` |
+
+They work in the window `main`. They print JSON, except `logs.ts` and `screenshot.ts`, which print lines of text. They use the newest app that has a `.connector.json` near the working directory, or else the only app that answers on ports 9555 to 9655. Of the environment variables they know these: `TAURI_CONNECTOR_HOST`, `TAURI_CONNECTOR_PORT`, `TAURI_CONNECTOR_PORT_RANGE`, `TAURI_CONNECTOR_PID_FILE`, `TAURI_CONNECTOR_APP_ID`, `TAURI_CONNECTOR_ANY_APP` and `TAURI_CONNECTOR_WORKFLOW_TOKEN`. `TAURI_CONNECTOR_TIMEOUT` is the time in milliseconds that a command without a limit of its own may take in the app (default 15000).

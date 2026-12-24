@@ -47,3 +47,11 @@ test('git-strata a --name miss lists the names the other filters found', async (
   assert.equal(result.candidates.length, 1); assert.equal(result.candidates[0].name, 'Search sessions');
   assert.match(result.error, /did not match/);
 });
+test('an unknown action is refused and several matches are not guessed at', async () => {
+  const save = node('save', {}, 'Save'); const cancel = node('cancel', {}, 'Cancel');
+  const unknown = await locate({text:'Save', action:'tap'}, [save]);
+  assert.equal(unknown.code, 'invalid_arguments'); assert.equal(unknown.dispatched, false);
+  const several = await locate({role:'button', action:'click'}, [save, cancel]);
+  assert.equal(several.code, 'ambiguous_target'); assert.equal(several.count, 2); assert.equal(several.dispatched, false);
+  assert.equal(save.clickCount || 0, 0);
+});

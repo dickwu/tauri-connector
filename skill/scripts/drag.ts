@@ -2,7 +2,7 @@
 /** Drag an element to a target.
  *  Args: <source-selector> <target-selector-or-x,y> [--steps N] [--duration N] [--strategy auto|pointer|html5dnd]
  */
-import { send } from './connector';
+import { sendAndPrint } from './connector.ts';
 
 const args = process.argv.slice(2);
 const flags: Record<string, string> = {};
@@ -53,9 +53,4 @@ if (coordMatch) {
   msg.target_selector = target;
 }
 
-const resp = await send(msg, durationMs + 10_000);
-if ((resp as { error?: string }).error) {
-  console.error('Error:', (resp as { error: string }).error);
-  process.exit(1);
-}
-console.log(JSON.stringify((resp as { result?: unknown }).result, null, 2));
+await sendAndPrint(msg);

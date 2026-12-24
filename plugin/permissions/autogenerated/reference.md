@@ -12,6 +12,7 @@ Default permissions for the Connector plugin
 - `allow-capture-self-test`
 - `allow-push-event`
 - `allow-push-runtime`
+- `allow-page-ready`
 
 ## Permission Table
 
@@ -44,6 +45,32 @@ Enables the capture_self_test command without any pre-configured scope.
 <td>
 
 Denies the capture_self_test command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`connector:allow-page-ready`
+
+</td>
+<td>
+
+Enables the page_ready command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`connector:deny-page-ready`
+
+</td>
+<td>
+
+Denies the page_ready command without any pre-configured scope.
 
 </td>
 </tr>

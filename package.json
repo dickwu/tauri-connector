@@ -3,19 +3,25 @@
   "private": true,
   "version": "0.0.0",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18"
   },
   "scripts": {
-    "test": "npm run test:helpers && npm run test:browser && npm run test:contracts",
+    "pretest": "node scripts/check-browser.mjs chromium webkit",
+    "test": "npm run test:helpers && npm run test:browser && npm run test:webkit && npm run test:contracts",
+    "pretest:helpers": "node scripts/check-browser.mjs chromium",
     "test:helpers": "node --test plugin/tests/*.test.cjs",
+    "pretest:browser": "node scripts/check-browser.mjs chromium",
     "test:browser": "node plugin/tests/workflow/page.test.cjs && node plugin/tests/workflow/scroll-page.test.cjs && node plugin/tests/semantic/core.test.cjs && node plugin/src/screenshot/geometry.test.cjs",
-    "test:contracts": "node --test scripts/upgrade-contracts.test.mjs scripts/feature-off-harness.test.mjs scripts/benchmark-readiness.test.mjs examples/workflow-fixture/scripts/native-input-linux.test.mjs examples/workflow-fixture/scripts/native-evidence.test.mjs",
+    "pretest:webkit": "node scripts/check-browser.mjs webkit",
+    "test:webkit": "node --env-file=scripts/webkit.env plugin/tests/semantic/core.test.cjs && node --env-file=scripts/webkit.env plugin/tests/workflow/page.test.cjs && node --env-file=scripts/webkit.env plugin/src/screenshot/geometry.test.cjs && node --env-file=scripts/webkit.env --test plugin/tests/action.test.cjs plugin/tests/picker.test.cjs",
+    "test:contracts": "node --test scripts/upgrade-contracts.test.mjs scripts/typescript-clients.test.mjs scripts/feature-off-harness.test.mjs scripts/benchmark-readiness.test.mjs examples/workflow-fixture/scripts/native-input-linux.test.mjs examples/workflow-fixture/scripts/native-evidence.test.mjs",
+    "check:typescript": "node cli/node_modules/typescript/bin/tsc --noEmit -p cli && node server/node_modules/typescript/bin/tsc --noEmit -p server && node cli/node_modules/typescript/bin/tsc -p scripts/skill-scripts.tsconfig.json && node --test scripts/typescript-server.test.mjs",
     "fixture:prepare": "node examples/workflow-fixture/scripts/prepare.mjs",
     "acceptance:check": "node scripts/upgrade-acceptance.mjs --check",
     "acceptance:render": "node scripts/upgrade-acceptance.mjs"
   },
   "devDependencies": {
-    "playwright": "1.65.1",
+    "playwright": "1.66.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   }

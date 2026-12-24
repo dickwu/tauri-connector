@@ -3,7 +3,8 @@
  * Usage: bun workflow.ts <run|get|cancel|resume|capabilities> '<args JSON>'
  * Use @path.json to read arguments from a file. Credentials come from the environment.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { send } from './connector.ts';
 
 const operations = new Set(['run', 'get', 'cancel', 'resume', 'capabilities']);
@@ -25,16 +26,17 @@ export function reportExitCode(report: Record<string, unknown>): number {
   return 0;
 }
 
-if (import.meta.main) {
+// Node before 24.2 has no import.meta.main.
+if (import.meta.main ?? realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const [operation = '', source = '{}'] = process.argv.slice(2);
     const args = JSON.parse(source.startsWith('@') ? readFileSync(source.slice(1), 'utf8') : source);
     const request = prepareRequest(operation, args, process.env.TAURI_CONNECTOR_WORKFLOW_TOKEN);
-    const capabilities = await send({ type: 'bridge_status' }, 5000);
+    const capabilities = await send({ type: 'bridge_status' });
     if ((capabilities.result as Record<string, unknown> | undefined)?.workflowProtocolVersion !== 1) {
       throw new Error('capability_unavailable: the application needs tauri-plugin-connector 0.15 or newer');
     }
-    const response = await send(request, 35000);
+    const response = await send(request);
     if (response.error !== undefined) {
       console.error(JSON.stringify({ error: response.error, outcome: response.outcome }));
       process.exitCode = 1;

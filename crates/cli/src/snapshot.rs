@@ -5,12 +5,14 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use connector_client::discovery::ResolvedConnection;
 
 /// Metadata for a referenced DOM element.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RefEntry {
     pub tag: String,
     pub role: Option<String>,
@@ -23,7 +25,24 @@ pub struct RefEntry {
     pub semantic_version: Option<String>,
     #[serde(default, rename = "pageEpoch")]
     pub page_epoch: Option<String>,
+    /// Which of the stored snapshots showed it last: see [`add_refs`].
+    #[serde(default)]
+    pub shown: u64,
 }
+
+impl RefEntry {
+    /// For a number that was shown for an element nobody can name: the page
+    /// finds nothing by it, rather than what was stored for the number before.
+    pub fn unknown() -> Self {
+        Self {
+            identity: Some(String::new()),
+            ..Self::default()
+        }
+    }
+}
+
+/// How many refs a file holds before it forgets the oldest snapshots.
+const MAX_REFS: usize = 5_000;
 
 pub type RefMap = HashMap<String, RefEntry>;
 
@@ -51,6 +70,9 @@ pub struct SnapshotRefs {
     pub refs: RefMap,
     pub snapshot_id: Option<String>,
     pub snapshot_mode: String,
+    /// `refs` take the place of the stored ones, because the plugin has given
+    /// their numbers to other elements. False when `refs` add to them.
+    pub replaces_stored: bool,
 }
 
 pub fn ref_cache_path(resolved: &ResolvedConnection, window_id: &str) -> PathBuf {
@@ -82,21 +104,25 @@ pub fn legacy_ref_cache_path() -> PathBuf {
     std::env::temp_dir().join("tauri-connector-refs.json")
 }
 
-pub fn load_ref_cache(resolved: &ResolvedConnection, window_id: &str) -> Result<RefMap, String> {
-    Ok(load_ref_cache_full(resolved, window_id)?
-        .map(|cache| cache.refs)
-        .unwrap_or_default())
+/// The refs stored for this app and window. An unusable file is reported and
+/// ignored: most commands need no refs, and the next snapshot replaces it.
+pub fn stored_refs(resolved: &ResolvedConnection, window_id: &str) -> RefMap {
+    match load_ref_cache_full(resolved, window_id) {
+        Ok(cache) => cache.map(|cache| cache.refs).unwrap_or_default(),
+        Err(error) => {
+            eprintln!(
+                "Warning: {error}. Ignoring it; `tauri-connector snapshot -i` stores new refs."
+            );
+            RefMap::new()
+        }
+    }
 }
 
 pub fn load_ref_cache_full(
     resolved: &ResolvedConnection,
     window_id: &str,
 ) -> Result<Option<RefCache>, String> {
-    let path = ref_cache_path(resolved, window_id);
-    if let Ok(data) = std::fs::read_to_string(&path) {
-        let cache: RefCache = serde_json::from_str(&data)
-            .map_err(|e| format!("Ref cache {} is invalid: {e}", path.display()))?;
-        validate_ref_cache(&cache, resolved, window_id)?;
+    if let Some(cache) = read_ref_cache(resolved, window_id)? {
         return Ok(Some(cache));
     }
 
@@ -130,16 +156,56 @@ pub fn load_ref_cache_full(
     Ok(None)
 }
 
+fn read_ref_cache(
+    resolved: &ResolvedConnection,
+    window_id: &str,
+) -> Result<Option<RefCache>, String> {
+    let path = ref_cache_path(resolved, window_id);
+    let data = match std::fs::read(&path) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("Ref cache {} is unreadable: {e}", path.display())),
+    };
+    let cache: RefCache = serde_json::from_slice(&data)
+        .map_err(|e| format!("Ref cache {} is invalid: {e}", path.display()))?;
+    validate_ref_cache(&cache, resolved, window_id)?;
+    Ok(Some(cache))
+}
+
 pub fn save_ref_cache(
     resolved: &ResolvedConnection,
     window_id: &str,
     snapshot: SnapshotRefs,
 ) -> Result<(), String> {
-    let path = ref_cache_path(resolved, window_id);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create ref cache dir {}: {e}", parent.display()))?;
+    if !snapshot.replaces_stored && snapshot.refs.is_empty() {
+        return Ok(());
     }
+    let dir = cache_root();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create ref cache dir {}: {e}", dir.display()))?;
+    // Held until the new file is in place: a command that adds refs at the same
+    // time has to read that one, or it would write a file without these.
+    let _lock = lock_file(&dir.join("refs.lock"))
+        .map_err(|e| format!("Failed to lock ref cache dir {}: {e}", dir.display()))?;
+    let path = ref_cache_path(resolved, window_id);
+    let mut stored_refs = RefMap::new();
+    let mut snapshot_id = snapshot.snapshot_id;
+    if let Ok(Some(stored)) = read_ref_cache(resolved, window_id) {
+        // The output may not show it: rows can be in a subtree file. And the
+        // stored refs may not tell: the last snapshot replaced those before it.
+        let now_another = |(id, entry): (&String, &RefEntry)| {
+            let known = stored.refs.get(id);
+            known.is_some_and(|known| known.identity != entry.identity)
+        };
+        if snapshot.replaces_stored || snapshot.refs.iter().any(now_another) {
+            eprintln!("Do not use earlier refs any more: the same numbers mean other elements now. A tauri-plugin-connector newer than 0.17.12 uses no number twice.");
+        }
+        if !snapshot.replaces_stored {
+            stored_refs = stored.refs;
+            snapshot_id = snapshot_id.or(stored.snapshot_id);
+        }
+    }
+    let refs = add_refs(stored_refs, snapshot.refs);
     let instance = resolved.instance.as_ref();
     let cache = RefCache {
         schema_version: 1,
@@ -153,14 +219,64 @@ pub fn save_ref_cache(
         pid: instance.map(|i| i.pid),
         ws_port: resolved.port,
         window_id: window_id.to_string(),
-        snapshot_id: snapshot.snapshot_id,
+        snapshot_id,
         snapshot_mode: snapshot.snapshot_mode,
         created_at_ms: now_ms(),
-        refs: snapshot.refs,
+        refs,
     };
     let json = serde_json::to_string_pretty(&cache).map_err(|e| e.to_string())?;
-    std::fs::write(&path, json)
+    replace_file(&path, &json)
         .map_err(|e| format!("Failed to write ref cache {}: {e}", path.display()))
+}
+
+/// `stored` with the refs that another snapshot shows. With more than
+/// [`MAX_REFS`] it forgets what was shown longest ago, but only whole snapshots:
+/// parts of one would leave some rows of a page readable and others not.
+fn add_refs(mut stored: RefMap, snapshot: RefMap) -> RefMap {
+    let newest = stored.values().map(|entry| entry.shown + 1).max();
+    let shown = newest.unwrap_or(0);
+    stored.extend(
+        snapshot
+            .into_iter()
+            .map(|(id, entry)| (id, RefEntry { shown, ..entry })),
+    );
+    if stored.len() > MAX_REFS {
+        let mut order: Vec<u64> = stored.values().map(|entry| entry.shown).collect();
+        order.sort_unstable();
+        let oldest_kept = order[order.len() - MAX_REFS];
+        stored.retain(|_, entry| entry.shown >= oldest_kept);
+    }
+    stored
+}
+
+/// Wait for the lock on `path` and hold it for as long as the returned file is
+/// open. A drive without locks grants it at once.
+pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while let Err(TryLockError::WouldBlock) = lock.try_lock() {
+        if Instant::now() >= deadline {
+            let error = format!("{} is locked by another process", path.display());
+            return Err(std::io::Error::other(error));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(lock)
+}
+
+/// Swap in the new contents in one step, so a command that reads the file
+/// meanwhile sees the old or the new version, never half of one.
+fn replace_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    let staged = path.with_extension(format!("{}.tmp", std::process::id()));
+    let result = std::fs::write(&staged, contents).and_then(|()| std::fs::rename(&staged, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    result
 }
 
 fn validate_ref_cache(
@@ -184,7 +300,7 @@ fn validate_ref_cache(
             && cache.app_id.as_deref() != current_app)
     {
         return Err(format!(
-            "Ref cache belongs to app {} window {}, ws port {}, but current target is app {} window {}, ws port {}. Re-run snapshot for this target.",
+            "Ref cache belongs to app {} window {}, ws port {}, but current target is app {} window {}, ws port {}",
             cache.app_id.as_deref().unwrap_or(cache.app_name.as_deref().unwrap_or("?")),
             cache.window_id,
             cache.ws_port,
@@ -231,13 +347,13 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Parse a ref string (@e1, ref=e1, e1) into a canonical ref ID.
 /// Encode `value` as a JS string literal (JSON string syntax), preserving
 /// backslashes, quotes and newlines exactly.
 pub fn js_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
 }
 
+/// Parse a ref string (@e1, ref=e1, e1) into a canonical ref ID.
 pub fn parse_ref(input: &str) -> Option<String> {
     let trimmed = input.trim();
     if let Some(rest) = trimmed.strip_prefix('@') {
@@ -255,32 +371,37 @@ pub fn parse_ref(input: &str) -> Option<String> {
     None
 }
 
+/// What is stored about a ref.
+pub fn stored_ref<'a>(refs: &'a RefMap, ref_id: &str) -> Result<&'a RefEntry, String> {
+    refs.get(ref_id).ok_or_else(|| {
+        format!("ref_not_cached: no stored ref @{ref_id}; run `tauri-connector snapshot -i` first")
+    })
+}
+
 /// Build JS that resolves an element by ref, then runs `action_js` on it.
-/// The generated script defines `el` and expects `action_js` to use it.
+/// The generated script defines `el` and expects `action_js` to use it; it
+/// returns `{code, error}` when there is no such element. A ref that is not
+/// stored fails here: there is nothing to look for in the page.
 pub fn build_resolve_and_act_script(
     selector_or_ref: &str,
     ref_map: &RefMap,
     action_js: &str,
-) -> String {
-    match parse_ref(selector_or_ref) {
+) -> Result<String, String> {
+    let script = match parse_ref(selector_or_ref) {
         None => {
             // CSS selector path
             let selector = js_string(selector_or_ref);
             format!(
                 r#"(() => {{
       const el = document.querySelector({selector});
-      if (!el) return {{ error: 'Element not found: ' + {selector} }};
+      if (!el) return {{ code: 'target_not_found', error: 'Element not found: ' + {selector} }};
       {action_js}
     }})()"#
             )
         }
         Some(ref_id) => {
-            let Some(entry) = ref_map.get(&ref_id) else {
-                let ref_js = js_string(&ref_id);
-                return format!(
-                    r#"(() => {{ return {{ error: 'Unknown ref: ' + {ref_js} + '. Run snapshot first.' }}; }})()"#
-                );
-            };
+            let entry = stored_ref(ref_map, &ref_id)?;
+            let ref_js = js_string(&ref_id);
 
             if entry.identity.is_some()
                 || entry.semantic_version.is_some()
@@ -288,20 +409,19 @@ pub fn build_resolve_and_act_script(
             {
                 let identity = serde_json::to_string(&entry.identity).unwrap();
                 let context=serde_json::json!({"semanticVersion":entry.semantic_version,"pageEpoch":entry.page_epoch}).to_string();
-                return format!(
+                return Ok(format!(
                     r#"(() => {{
                     const el=window.__CONNECTOR_SEMANTIC__?.resolveRef({identity},{context}) || null;
-                    if (!el) return {{error:'target_changed: modern ref is stale; take a new snapshot'}};
+                    if (!el) return {{code:'stale_ref',error:'@' + {ref_js} + ' no longer matches an element; take a new snapshot'}};
                     {action_js}
                 }})()"#
-                );
+                ));
             }
             let selector = js_string(&entry.selector);
             let short_name: String = entry.name.chars().take(50).collect();
             let name = js_string(&short_name);
             let tag = js_string(&entry.tag);
             let role = js_string(entry.role.as_deref().unwrap_or(""));
-            let ref_js = js_string(&ref_id);
 
             format!(
                 r#"(() => {{
@@ -334,12 +454,13 @@ pub fn build_resolve_and_act_script(
         }}
       }}
 
-      if (!el) return {{ error: 'Could not resolve ref=' + {ref_js} + ' (' + {tag} + ' "' + {name} + '")' }};
+      if (!el) return {{ code: 'stale_ref', error: 'Could not resolve ref=' + {ref_js} + ' (' + {tag} + ' "' + {name} + '")' }};
       {action_js}
     }})()"#
             )
         }
-    }
+    };
+    Ok(script)
 }
 
 #[cfg(test)]
@@ -400,19 +521,7 @@ mod tests {
         let mut first = resolved(Some("fixture"), 42, 9555);
         first.identity = Some(connector_client::identity::AppIdentity {
             app_instance_id: "instance-a".into(),
-            app_id: "fixture".into(),
-            pid: 42,
-            started_at: 1,
-            workspace_id: None,
-            workspace_path: None,
-            inspection_protocol_version: 1,
-            workflow_protocol_version: Some(1),
-            plugin_version: None,
-            app_name: None,
-            app_version: None,
-            project_name: None,
-            project_root: None,
-            cargo_package: None,
+            ..Default::default()
         });
         let mut second = first.clone();
         second.host = "127-0-0-1".into();
@@ -436,16 +545,41 @@ mod tests {
     fn modern_refs_never_fall_back_to_selector_or_first_named_element() {
         let entry:RefEntry=serde_json::from_value(serde_json::json!({"tag":"button","role":"button","name":"save","selector":"#save","identity":"opaque","semanticVersion":"1","pageEpoch":"page"})).unwrap();
         let refs = HashMap::from([("e1".into(), entry)]);
-        let script = build_resolve_and_act_script("@e1", &refs, "el.click();");
+        let script = build_resolve_and_act_script("@e1", &refs, "el.click();").unwrap();
         assert!(script.contains("resolveRef"));
-        assert!(script.contains("target_changed"));
+        assert!(script.contains("stale_ref"));
         assert!(!script.contains("querySelector"));
         assert!(!script.contains("includes("));
+
+        let error = build_resolve_and_act_script("@e2", &refs, "el.click();").unwrap_err();
+        assert!(error.starts_with("ref_not_cached: "), "{error}");
+    }
+
+    #[test]
+    fn a_full_ref_file_forgets_the_snapshots_shown_longest_ago() {
+        fn snapshot(numbers: impl Iterator<Item = usize>) -> RefMap {
+            let entry = serde_json::json!({"tag": "a", "name": "", "selector": "#x"});
+            let entry: RefEntry = serde_json::from_value(entry).unwrap();
+            numbers.map(|n| (format!("e{n}"), entry.clone())).collect()
+        }
+        let refs = add_refs(snapshot(0..2_000), snapshot(2_000..4_000));
+        let refs = add_refs(refs, snapshot(4_000..6_000));
+        // The newest 5,000 reach into the first snapshot, so that stays whole.
+        assert_eq!(refs.len(), 6_000);
+
+        // Now they do not. Of the first one, only e0 has been shown again.
+        let refs = add_refs(refs, snapshot((0..1).chain(6_000..7_500)));
+        assert_eq!(refs.len(), 1 + 5_500);
+        assert!(refs.contains_key("e0") && refs.contains_key("e2000"));
+
+        // One snapshot is stored as a whole, however large.
+        assert_eq!(add_refs(refs, snapshot(8_000..18_000)).len(), 10_000);
     }
 
     #[test]
     fn css_selectors_and_names_are_json_encoded_in_scripts() {
-        let script = build_resolve_and_act_script(r".md\:flex", &HashMap::new(), "return 1;");
+        let script =
+            build_resolve_and_act_script(r".md\:flex", &HashMap::new(), "return 1;").unwrap();
         assert!(
             script.contains(r#"document.querySelector(".md\\:flex")"#),
             "{script}"
@@ -459,7 +593,7 @@ mod tests {
         }))
         .unwrap();
         let refs = HashMap::from([("e2".into(), entry)]);
-        let script = build_resolve_and_act_script("@e2", &refs, "return 1;");
+        let script = build_resolve_and_act_script("@e2", &refs, "return 1;").unwrap();
         assert!(script.contains(r#"querySelector(".w-1\\/2")"#), "{script}");
         assert!(script.contains(r#"includes("Say \"hi\"\n")"#), "{script}");
     }

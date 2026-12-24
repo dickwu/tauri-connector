@@ -3,21 +3,19 @@
   "version": "0.1.0",
   "description": "CLI for interacting with Tauri apps via tauri-plugin-connector",
   "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
   "bin": {
     "tauri-connector": "./dist/index.js"
   },
   "scripts": {
     "build": "tsc",
-    "dev": "tsx src/index.ts",
+    "dev": "node src/index.ts",
     "start": "node dist/index.js"
   },
-  "dependencies": {
-    "ws": "^8.23.1"
-  },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "@types/ws": "^8.18.2",
-    "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
   }
 }

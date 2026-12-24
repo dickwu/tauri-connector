@@ -221,10 +221,47 @@ test('R2-3 Monaco typing through a container, its textarea or a line waits for f
 test('R2-3 an already focused Monaco editor types without a settle delay', async () => {
   const m = monacoFixture({ focusDelayMs: 0 });
   m.textarea.focus(); await new Promise(r => setTimeout(r, 5));
-  const started = Date.now();
+  // How many parts of the text were typed each time that the helper waited.
+  const waits = [];
+  m.f.context.setTimeout = (fn, ms) => { waits.push(m.inserted.length); return setTimeout(fn, ms); };
   const result = await runEditor(m.f, m.f.context.document.activeElement, 'type', 'x'.repeat(130));
   assert.equal(result.verified, true); assert.equal(m.inserted.length, 3);
-  assert.ok(Date.now() - started < 250);
+  assert.equal(waits[0], 1, 'the first part is typed at once');
+});
+test('Monaco typing needs no frames, and no timers in a hidden window', { timeout: 60_000 }, async () => {
+  for (const hidden of [false, true]) {
+    const m = monacoFixture();
+    // macOS gives a covered window no frames, and a suspended page no timers.
+    Object.assign(m.f.context, { MessageChannel, performance, requestAnimationFrame: () => 0 });
+    m.f.context.document.hidden = hidden;
+    if (hidden) m.f.context.setTimeout = () => 0;
+    const times = [];
+    const insert = m.f.context.document.execCommand;
+    m.f.context.document.execCommand = (...args) => { times.push(performance.now()); return insert(...args); };
+    const text = 'x'.repeat(130) + '\n';
+    const result = await runEditor(m.f, m.container, 'type', text);
+    assert.equal(result.verified, true, JSON.stringify(result));
+    assert.equal(m.model(), text);
+    // Monaco needs the time of a frame after each part of the text.
+    assert.equal(times.length, 4);
+    for (let i = 1; i < 4; i++) assert.ok(times[i] - times[i - 1] >= 14, times.join());
+  }
+});
+test('Monaco typing stops when its caller gives up and says how far it got', async () => {
+  const m = monacoFixture();
+  const fn = vm.runInNewContext(fs.readFileSync(helperPath, 'utf8'), m.f.context);
+  const result = await fn(m.textarea, { action: 'type', text: 'a\nb\nc', late: () => m.inserted.length > 2 });
+  assert.equal(result.code, 'execution_timeout'); assert.equal(result.dispatched, true);
+  assert.match(result.error, /3 of 5 characters/); assert.equal(m.model(), 'a\nb');
+});
+test('a Monaco editor whose caller no longer wants it after it settled gets no text', async () => {
+  const m = monacoFixture();
+  const fn = vm.runInNewContext(fs.readFileSync(helperPath, 'utf8'), m.f.context);
+  const settled = [];
+  const confirm = () => { settled.push(m.textarea.closest('.monaco-editor').classList.contains('focused')); return false; };
+  const result = await fn(m.textarea, { action: 'type', text: 'a', confirm });
+  assert.equal(result.code, 'target_changed'); assert.equal(result.dispatched, true);
+  assert.deepEqual(settled, [true]); assert.equal(m.inserted.length, 0);
 });
 test('git-strata #7 a wrapper with exactly one field fills that field and says so', async () => {
   const f = fixture();

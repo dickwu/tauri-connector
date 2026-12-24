@@ -1,430 +1,184 @@
 # Code Review Playbook
 
-Workflow recipes for reviewing Tauri app code changes using live inspection. Each workflow uses the running app to validate code correctness beyond static analysis. (The numbered "Workflow N" sections are review recipes; the application-owned `workflow_*` tools appear in Workflow 10.)
+Recipes for checking a change in the running app, beyond reading the code. Each shows MCP tools; the tables in [SKILL.md](../SKILL.md) have the CLI commands.
 
----
-
-## Workflow 1: Visual Regression Check
-
-Verify that code changes don't break the visual appearance of the app.
-
-### Before the Change
+## Quick check
 
 ```bash
-# 1. Screenshot key pages/states
-webview_screenshot(format: "png", maxWidth: 1280)
-# Save or note the output for comparison
-
-# 2. Snapshot the DOM structure
-webview_dom_snapshot(mode: "ai")
-# Note key element refs and structure
-```
-
-### After the Change
-
-```bash
-# 1. Rebuild and relaunch the app
-# 2. Screenshot the same pages/states
-webview_screenshot(format: "png", maxWidth: 1280)
-
-# 3. Snapshot DOM structure again
-webview_dom_snapshot(mode: "ai")
-```
-
-### What to Compare
-
-- **Layout shifts**: Elements moved position or changed size
-- **Missing elements**: Components that were present before are gone
-- **Style changes**: Colors, fonts, spacing, borders changed unexpectedly
-- **Overflow issues**: Content clipping or scrollbar changes
-- **Responsive breakpoints**: Resize and re-check
-
-```bash
-# Check specific styles that might have changed
-webview_get_styles(selector: ".header", properties: ["height", "padding", "background-color"])
-webview_get_styles(selector: ".sidebar", properties: ["width", "display", "flex-direction"])
-
-# Resize to test responsive behavior
-manage_window(action: "resize", width: 768, height: 1024)
-webview_screenshot()
-manage_window(action: "resize", width: 1280, height: 800)
-webview_screenshot()
-```
-
----
-
-## Workflow 2: Accessibility Audit
-
-Review the app for accessibility compliance using the accessibility snapshot mode.
-
-### Full Page Audit
-
-```bash
-# 1. Get accessibility tree
+webview_screenshot(save: true, nameHint: "after")
 webview_dom_snapshot(mode: "accessibility")
-tauri-connector snapshot -i --mode accessibility
-```
-
-### Checklist
-
-Review the accessibility tree for:
-
-**Semantic Structure**
-- [ ] All interactive elements have meaningful roles (button, link, textbox, combobox, etc.)
-- [ ] Headings follow correct hierarchy (h1 -> h2 -> h3, no skipped levels)
-- [ ] Landmarks present: `banner`, `navigation`, `main`, `contentinfo`
-- [ ] Lists use correct `list`/`listitem` structure
-
-**Labels and Names**
-- [ ] All form fields have associated labels (visible or `aria-label`)
-- [ ] All buttons have descriptive text or `aria-label`
-- [ ] Images have `alt` text (or `role="presentation"` for decorative)
-- [ ] Icons used as buttons have accessible names
-
-**Interactive Elements**
-- [ ] All clickable elements are keyboard-focusable (`tabindex` or native interactive elements)
-- [ ] Custom controls have correct ARIA roles and states
-- [ ] Expandable elements have `aria-expanded` state
-- [ ] Modals/drawers have `aria-modal` and trap focus
-
-**Forms**
-```bash
-# Scope to form for focused audit
-webview_dom_snapshot(selector: "form", mode: "accessibility")
-
-# Check that required fields are marked
-webview_search_snapshot(pattern: "required|aria-required", context: 1, mode: "accessibility")
-```
-
-- [ ] Required fields marked with `aria-required`
-- [ ] Error messages associated with fields via `aria-describedby`
-- [ ] Form has a submit mechanism (button type="submit")
-
-**Dynamic Content**
-```bash
-# Check ARIA live regions
-webview_find_element(selector: "[aria-live]", strategy: "css")
-webview_execute_js(script: "(() => { return Array.from(document.querySelectorAll('[aria-live]')).map(el => ({ tag: el.tagName, live: el.getAttribute('aria-live'), text: el.textContent.slice(0, 50) })) })()")
-```
-
-- [ ] Status messages use `aria-live` regions
-- [ ] Loading indicators are announced to screen readers
-- [ ] Toast/notification components have appropriate ARIA
-
----
-
-## Workflow 3: Component Tree Review
-
-Review the React component hierarchy for architectural issues.
-
-### Get the Component Tree
-
-```bash
-webview_dom_snapshot(mode: "ai", reactEnrich: true, followPortals: true)
-```
-
-### What to Look For
-
-**Component Naming**
-- Components should have meaningful names (not `_default`, `Anonymous`, or minified names in dev mode)
-- Verify component boundaries align with features/domains
-
-**Portal Management**
-- Portal content should be stitched to its trigger in the snapshot
-- Check that modals/dropdowns/tooltips are properly associated
-- Verify portals are cleaned up (no orphaned portal content)
-
-```bash
-# Find all portal elements
-webview_search_snapshot(pattern: "portal", context: 2)
-
-# Check for orphaned portals (visible but no trigger)
-webview_execute_js(script: "(() => { const portals = document.querySelectorAll('.ant-modal-root, .ant-dropdown, .ant-tooltip, .ant-popover'); return portals.length + ' portal containers found' })()")
-```
-
-**Virtual Scroll**
-- Virtual scroll containers should be annotated in the snapshot
-- Verify visible item count matches expectations
-
-**Deep Nesting**
-```bash
-# Check nesting depth
-webview_dom_snapshot(mode: "ai", maxDepth: 3)
-```
-If max depth 3 cuts off important content, the component tree may be too deeply nested.
-
----
-
-## Workflow 4: IPC Contract Validation
-
-Verify that frontend IPC calls match the expected backend command contracts.
-
-### Capture All IPC During a User Flow
-
-```bash
-# 1. Clear old logs and start fresh
-clear_logs(source: "ipc")
+read_logs(level: "error,warn", lines: 50)
+runtime_get_captured(level: "error")
 ipc_monitor(action: "start")
-
-# 2. Walk through the user flow step by step
-webview_dom_snapshot(mode: "ai")
-webview_interact(action: "click", selector: "@e5")   # Step 1
-webview_wait_for(text: "Loaded")
-webview_interact(action: "click", selector: "@e8")   # Step 2
-# ... continue through flow
-
-# 3. Get all captured IPC
-ipc_get_captured(limit: 100)
-
-# 4. Stop monitoring
+# use the changed feature
+ipc_get_captured(limit: 20)
 ipc_monitor(action: "stop")
 ```
 
-### Validation Checklist
+## 1. Visual changes
 
-For each IPC call, verify:
-
-- [ ] **Command name** matches a registered Tauri command
-- [ ] **Arguments** contain all required fields with correct types
-- [ ] **No unexpected errors** in responses
-- [ ] **No duplicate calls** (same command fired multiple times for one action)
-- [ ] **Timing** is reasonable (`duration_ms` under expected thresholds)
-- [ ] **Ordering** is correct (dependent calls happen after their prerequisites)
-
-### Test Edge Cases
+Take the same picture before and after the change, with the same window size, `source` and `format`, and compare them:
 
 ```bash
-# Execute commands directly with invalid args to verify error handling
+manage_window(action: "resize", width: 1280, height: 800)
+webview_screenshot(save: true, nameHint: "orders-before")            # artifact.artifactId is the id
+# apply the change, open the same page again
+webview_screenshot(save: true, nameHint: "orders-after")
+artifact_compare(before: "<id>", after: "<id>", threshold: 0.001)
+```
+
+A difference is a hint, not a verdict: times, animations and test data change too. Look at both pictures, and measure what looks different:
+
+```bash
+webview_get_styles(selector: ".header", properties: ["height", "padding", "background-color"])
+```
+
+Look for shifted or missing elements, changed colours, fonts and spacing, clipped content and new scrollbars. Repeat it with a narrow window, for example 768 wide. `resized: false` in the answer means that the window refused the size.
+
+## 2. Accessibility
+
+```bash
+webview_dom_snapshot(mode: "accessibility")
+webview_dom_snapshot(mode: "accessibility", selector: "form")
+webview_search_snapshot(pattern: "required|invalid", mode: "accessibility")
+webview_find_element(selector: "[aria-live], [role=status], [role=alert]")
+```
+
+- [ ] Every button, link and field has a role and a useful name. A line with a role but without a name in quotes has none.
+- [ ] Form fields have labels, required fields show `required`, and an error message belongs to its field (`description=`).
+- [ ] Headings go down one level at a time (`level=`).
+- [ ] There are landmarks: `banner`, `navigation`, `main`, `contentinfo`.
+- [ ] Lists are `list` and `listitem`. Images have an `alt` text, or `role="presentation"` if they are decoration.
+- [ ] What opens and closes shows `expanded`. Dialogs show `modal` and keep the focus inside.
+- [ ] Whatever can be clicked can be reached with the keyboard: it is a native control or has a `tabindex`.
+- [ ] Status messages are in a live region.
+
+## 3. Components
+
+```bash
+webview_dom_snapshot()
+webview_search_snapshot(pattern: "portal", context: 2)
+```
+
+- [ ] React components have real names, not `Anonymous` or `_default`. A production build shortens them.
+- [ ] Menus, selects and dialogs appear under their trigger, marked `portal`. One whose trigger has no `aria-controls` or `aria-owns` stays where it is in the DOM, mostly at the end of `body`.
+- [ ] Closed popups are gone from the page.
+- [ ] Long lists are virtual (`virtual-scroll`).
+
+## 4. IPC contract
+
+```bash
+clear_logs(source: "ipc")
+ipc_monitor(action: "start")
+# walk through the flow
+ipc_get_captured(limit: 100)
+ipc_monitor(action: "stop")
+```
+
+- [ ] Each command exists and gets all its arguments with the right types.
+- [ ] No unexpected `error`.
+- [ ] No call twice for one action, and none that nobody needs.
+- [ ] `duration_ms` is reasonable, and dependent calls come after what they depend on.
+
+Try wrong arguments directly. The commands really run, so use test data:
+
+```bash
 ipc_execute_command(command: "update_user", args: {})
 ipc_execute_command(command: "update_user", args: {"id": -1})
 ipc_execute_command(command: "update_user", args: {"id": "not-a-number"})
 ```
 
----
+Each should fail with a message that helps the user. A command that fails does not block the next one.
 
-## Workflow 5: DOM Structure Review
-
-Review the DOM output of a component or page for structural correctness.
-
-### Scoped Snapshot
+## 5. DOM structure
 
 ```bash
-# Snapshot specific components
-webview_dom_snapshot(selector: ".user-profile", mode: "ai")
-webview_dom_snapshot(selector: ".data-table", mode: "ai")
-webview_dom_snapshot(selector: ".navigation", mode: "ai")
+webview_find_element(selector: "div[onclick], span[onclick]")
+webview_find_element(selector: "div > div > div > div > div > div", limit: 5)
+webview_execute_js(script: "[...document.querySelectorAll('button, a, input, select, textarea')].filter(e => !e.closest('[data-testid]')).map(e => e.outerHTML.slice(0, 80))", readOnly: true)
 ```
 
-### What to Look For
+- [ ] Buttons and links are `<button>` and `<a>`, not a `<div>` with a click handler. React attaches its handlers without an attribute, so the first search does not find those. In an `ai` snapshot they are `div` or `span` lines with a ref.
+- [ ] Lists, tables and forms use their own elements.
+- [ ] There are no wrappers without a purpose.
+- [ ] Controls that tests use have a `data-testid`. The third call lists those without one.
+- [ ] Empty lists and failed loads say so instead of showing nothing.
 
-**Semantic HTML**
-```bash
-# Check for divs used as buttons
-webview_find_element(selector: "div[onclick], span[onclick]", strategy: "css")
+## 6. Event flow
 
-# Find non-semantic containers
-webview_search_snapshot(pattern: "div > div > div > div", context: 1)
-```
-
-- [ ] Buttons use `<button>` or `<a>`, not `<div onclick>`
-- [ ] Lists use `<ul>/<ol>/<li>`, not nested `<div>`s
-- [ ] Tables use `<table>/<tr>/<td>`, not CSS grid with divs
-- [ ] Forms use `<form>` with `<label>` elements
-
-**Data Attributes**
-```bash
-# Check test ID coverage
-webview_search_snapshot(pattern: "data-testid", context: 1)
-
-# Count elements with vs without test IDs
-webview_execute_js(script: "(() => { const interactive = document.querySelectorAll('button, a, input, select, textarea'); const withId = document.querySelectorAll('[data-testid]'); return { interactive: interactive.length, withTestId: withId.length } })()")
-```
-
-**Empty States**
-```bash
-# Check that empty lists show appropriate UI
-webview_execute_js(script: "(() => { const lists = document.querySelectorAll('[class*=list], [class*=table]'); return Array.from(lists).map(l => ({ class: l.className.slice(0,40), children: l.children.length })) })()")
-```
-
----
-
-## Workflow 6: Event Flow Verification
-
-Validate that user actions trigger the correct sequence of Tauri events.
-
-### Define Expected Flow
-
-Before testing, document the expected event sequence:
-```
-Action: User submits form
-Expected: data:saving -> data:saved -> ui:refresh
-```
-
-### Capture and Validate
+Write down the events you expect, for example `data:saving`, `data:saved`, `ui:refresh`. Then record them, and those that must not come:
 
 ```bash
-# 1. Clear and start
 clear_logs(source: "events")
-ipc_listen(action: "start", events: ["data:saving", "data:saved", "ui:refresh", "error:*"])
-
-# 2. Perform the action
-webview_interact(action: "click", selector: "@e8")  # submit
-
-# 3. Wait for completion
+ipc_listen(action: "start", events: ["data:saving", "data:saved", "ui:refresh", "error:save"])
+webview_interact(action: "click", selector: "@e8")
 webview_wait_for(text: "Saved", timeout: 10000)
-
-# 4. Check event sequence
 event_get_captured(limit: 20)
+ipc_listen(action: "stop")
 ```
 
-### Validation
+There are no wildcards: name each event.
 
-- [ ] All expected events fired in correct order
-- [ ] No unexpected events (especially error events)
-- [ ] Event payloads contain expected data
-- [ ] No duplicate events
-- [ ] Timing between events is reasonable
+- [ ] All expected events came once and in the right order.
+- [ ] Their payloads are right.
+- [ ] No error event came.
 
----
+## 7. State
 
-## Workflow 7: State Management Review
-
-Verify that app state updates correctly after actions.
-
-### Read State Before and After
+A store such as Zustand or Redux cannot be reached from outside unless the app offers it. In a development build add a line such as `window.__store = useOrderStore`, then read it before and after the action:
 
 ```bash
-# 1. Capture initial state
-webview_execute_js(script: "(() => { return JSON.stringify(window.__APP_STATE__ || 'no global state') })()")
-
-# Or for React: read component state
-webview_execute_js(script: "(() => { const root = document.getElementById('root'); const fiber = root?._reactRootContainer?._internalRoot?.current; return fiber ? 'React root found' : 'No React root' })()")
-
-# 2. Perform action
+webview_execute_js(script: "window.__store.getState()", readOnly: true)
 webview_interact(action: "click", selector: "@e5")
-
-# 3. Capture state after
-webview_execute_js(script: "(() => { return JSON.stringify(window.__APP_STATE__ || 'no global state') })()")
+webview_execute_js(script: "window.__store.getState()", readOnly: true)
 ```
 
-### Zustand Store Inspection (common in admin/front apps)
+- [ ] Only the expected fields changed.
+- [ ] After a failed command the state is as before, or shows the error.
 
-```bash
-webview_execute_js(script: "(() => { const stores = Object.keys(window).filter(k => k.includes('Store') || k.includes('store')); return stores })()")
+## 8. Error handling
+
+An error boundary catches errors that happen while React renders. An error in an event handler or in asynchronous code does not reach it. To test one, let a component fail in a development build:
+
+```tsx
+if ((window as any).__failIn === 'OrderTable') throw new Error('test');   // first line of OrderTable
 ```
 
----
-
-## Workflow 8: Error Boundary Review
-
-Verify that error boundaries catch and display errors gracefully.
-
-### Trigger Errors Deliberately
-
 ```bash
-# 1. Inject an error into a component
-webview_execute_js(script: "(() => { const btn = document.querySelector('.action-button'); if (btn) { btn.addEventListener('click', () => { throw new Error('Test error boundary'); }, { once: true }); return 'Error handler attached'; } })()")
-
-# 2. Click to trigger
-webview_interact(action: "click", selector: ".action-button")
-
-# 3. Check what the user sees
-webview_dom_snapshot(mode: "ai")
-webview_screenshot()
-
-# 4. Check console
+webview_execute_js(script: "window.__failIn = 'OrderTable'; true")
+webview_interact(action: "click", selector: "@e5")                   # anything that renders the table again
+webview_dom_snapshot()
 read_logs(level: "error", lines: 10)
 ```
 
-### Check Error Display
+- [ ] The rest of the app still works.
+- [ ] The user sees a message that helps, not a stack trace, and can try again.
 
-- [ ] Error boundary catches the error (no blank screen)
-- [ ] User-friendly message displayed (not raw stack trace)
-- [ ] Retry/recover option available
-- [ ] Other parts of the app still work (error is contained)
+Test failing commands too: call the feature while the backend refuses, and look at what the user sees.
 
----
+## 9. Speed
 
-## Workflow 9: Performance Spot Check
-
-Quick performance review using available tools.
-
-### DOM Size Check
 ```bash
-webview_execute_js(script: "(() => { return { totalNodes: document.querySelectorAll('*').length, bodySize: document.body.innerHTML.length, scripts: document.querySelectorAll('script').length, styles: document.querySelectorAll('style, link[rel=stylesheet]').length } })()")
+webview_execute_js(script: "({nodes: document.querySelectorAll('*').length, html: document.body.innerHTML.length})", readOnly: true)
+webview_execute_js(script: "performance.getEntriesByType('navigation').map(n => ({interactive: Math.round(n.domInteractive), loaded: Math.round(n.loadEventEnd)}))", readOnly: true)
 ```
 
-### Check for Excessive Renders (React)
+Compare the numbers before and after the change. For slow commands see [the debug playbook](debug-playbook.md#4-an-ipc-call-is-slow), for growing memory [its recipe](debug-playbook.md#8-the-app-gets-slower-over-time).
+
+## 10. Repeat a critical flow
+
+Write each important flow (create, edit, delete, log in) once as a [workflow](mcp-tools.md#workflow-tools) and run it before and after a change:
+
 ```bash
-# Monitor console for React dev mode warnings
-read_logs(level: "warn", pattern: "render|performance|slow")
-```
-
-### Check Network Activity via IPC
-```bash
-# Monitor IPC to see if too many calls are made
-ipc_monitor(action: "start")
-# Navigate around the app
-ipc_get_captured(limit: 100)
-# Look for duplicate or excessive calls
-```
-
-### Load Time Check
-```bash
-webview_execute_js(script: "(() => { const perf = performance.getEntriesByType('navigation')[0]; return perf ? { domContentLoaded: Math.round(perf.domContentLoadedEventEnd - perf.startTime), loadEvent: Math.round(perf.loadEventEnd - perf.startTime), domInteractive: Math.round(perf.domInteractive - perf.startTime) } : 'No navigation timing' })()")
-```
-
----
-
-## Workflow 10: Regression Flow as a Workflow Spec
-
-Encode each critical user flow (create, edit, delete, login) once as a strict workflow spec and replay it against the running app before and after a change (plugin >= 0.15, host token configured -- see `SETUP.md`, Step 6b).
-
-### Write the Spec
-- Locate by `role`+`name`, `label`, or `testId`, scoped to the dialog or panel; a `css` locator is the last resort. A locator that matches several elements fails the run (`ambiguous_target`) instead of picking one.
-- Put an `expect` on every step that changes state, and a spec-level `goal` on the final observable (the new row, the closed dialog, the success heading).
-- Feed test data through `inputs` and reference it with `fromInput`; chain generated ids with `fromStep` + JSON Pointer.
-- Give every run a fresh `runKey` (for example `create-task-<commit>-<n>`): an identical spec under an existing key returns the *old* run instead of executing again.
-
-### Run Before and After
-```bash
-tauri-connector workflow run flows/create-task.json --wait-ms 30000   # baseline build
-# ...apply the change, rebuild / hot-reload, bump runKey...
-tauri-connector workflow run flows/create-task.json --wait-ms 30000   # candidate build
+tauri-connector workflow run flows/create-order.json --wait-ms 30000
 tauri-connector workflow get <runId> --include steps,evidence
 ```
 
-### Validation
-- Both runs end `status: completed` with `goalStatus: passed`; exit code `0`.
-- Compare `steps[].outcome.data` from `query` steps (ids, values, text) across the two runs.
-- A `failed`/`paused` candidate run names the regression: `blockedStep` plus `blockedOutcome.error.code` (`target_not_found` = renamed/removed control, `not_actionable` = newly disabled, `postcondition_failed` / `condition_timeout` = the expected state never appeared).
-- `goalStatus: passed` covers observed UI state only; pair it with `ipc_get_captured` or backend logs when the change touches persistence.
+- Find elements by `role` with `name`, `label` or `testId`, inside the dialog or panel (`scope`). Use `css` only if nothing else works.
+- Give every step that changes something an `expect`, and the whole spec a `goal`, such as the new row in the table.
+- Use a new `runKey` for each run, for example `create-order-<commit>-1`. With an old key you get the old run back.
 
----
+- [ ] Both runs end with `status: completed` and `goalStatus: passed` (exit code 0).
+- [ ] The data in `steps[].outcome.data` is the same.
 
-## Quick Review Checklist
-
-Use this condensed checklist for rapid code review validation:
-
-```bash
-# 1. Visual check
-webview_screenshot(format: "png", maxWidth: 1280)
-
-# 2. Accessibility check
-webview_dom_snapshot(mode: "accessibility")
-
-# 3. Component structure
-webview_dom_snapshot(mode: "ai", reactEnrich: true)
-
-# 4. Console health
-read_logs(level: "error,warn", lines: 50)
-
-# 5. IPC correctness (if changes touch backend)
-ipc_monitor(action: "start")
-# ... trigger relevant actions ...
-ipc_get_captured(limit: 20)
-ipc_monitor(action: "stop")
-
-# 6. DOM size / performance
-webview_execute_js(script: "(() => { return { nodes: document.querySelectorAll('*').length, heap: performance.memory?.usedJSHeapSize } })()")
-```
+If the second run fails, `blockedStep` and `blockedOutcome.error.code` name the difference: `target_not_found` (the control was renamed or removed), `not_actionable` (it is disabled now), `condition_timeout` or `postcondition_failed` (the expected state did not come). A passed goal shows what the page displays; if the change is about storing data, check the data too.

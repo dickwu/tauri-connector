@@ -27,13 +27,16 @@ pub enum EffectStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkflowError {
     pub code: String,
     pub stage: String,
     pub message: String,
     #[serde(default)]
     pub retryable_before_dispatch: bool,
+    /// Why a target is `not_actionable`, such as `covered`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 impl WorkflowError {
     pub fn new(
@@ -46,6 +49,7 @@ impl WorkflowError {
             stage: stage.into(),
             message: message.into(),
             retryable_before_dispatch: false,
+            reason: None,
         }
     }
 }
@@ -64,7 +68,7 @@ pub struct ExecutionOutcome {
     pub effect: EffectStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effect_scope: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Value::is_null")]
     pub data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<WorkflowError>,
@@ -131,54 +135,8 @@ impl ExecutionOutcome {
     }
 }
 
-/// Stable machine-readable error codes understood by workflow v1.
-pub const ERROR_CODES: &[&str] = &[
-    "invalid_spec",
-    "capability_unavailable",
-    "unsupported_feature",
-    "unsupported_condition",
-    "target_not_found",
-    "ambiguous_target",
-    "target_changed",
-    "stale_ref",
-    "not_actionable",
-    "binding_missing",
-    "binding_type_mismatch",
-    "precondition_failed",
-    "postcondition_failed",
-    "condition_timeout",
-    "execution_failed",
-    "outcome_unknown",
-    "run_key_conflict",
-    "run_not_found",
-    "run_expired",
-    "stale_checkpoint",
-    "resume_not_safe",
-    "app_instance_changed",
-    "resume_requires_inputs",
-    "observation_failed",
-    "cancel_requested",
-    "cancelled_before_dispatch",
-    "persistence_unavailable",
-    "evidence_persistence_failed",
-    "resource_busy",
-    "page_navigating",
-    "page_not_ready",
-    "window_not_visible",
-    "bridge_not_connected",
-    "window_not_ready",
-    "screen_locked",
-    "ipc_not_allowed",
-    "capture_incomplete",
-    "protocol_mismatch",
-    "unauthorized",
-];
-
-/// Adapter for known legacy tool contracts. It deliberately does not inspect
-/// arbitrary query results for business `error`, `ok`, or `found` fields.
-/// Lease-holding tools that only observe the UI. Their leases serialize UI
-/// access; they never carry a business write that a retry could duplicate.
-const NON_MUTATING_LEASED_TOOLS: &[&str] = &[
+/// Tools that only look at the page, without their `webview_` prefix.
+const READS: &[&str] = &[
     "screenshot",
     "dom_snapshot",
     "find_element",
@@ -187,14 +145,13 @@ const NON_MUTATING_LEASED_TOOLS: &[&str] = &[
     "wait",
 ];
 
-/// A legacy handler error carries no dispatch acknowledgement, so the result
-/// stays unknown. Only a non-mutating tool may declare that it had no effect;
-/// any other tool keeps `effect: possible`, which quarantines its resources.
+/// Outcome of a failure whose handler gave no typed outcome. The handler has
+/// returned, so the failure is definite, and one that may have written
+/// something says so itself. Only the reported code tells otherwise.
 pub fn legacy_error_outcome(tool: &str, error: WorkflowError) -> ExecutionOutcome {
     let canonical = tool.strip_prefix("webview_").unwrap_or(tool);
     if canonical == "screenshot" && error.message.contains("snapdom not available") {
-        // The DOM renderer is missing: the handler finished without capturing,
-        // so this is a definite, effect-free failure, not an unknown outcome.
+        // The DOM renderer is missing: name the capture that works without it.
         let message = format!(
             "{}\n\nhint: the legacy screenshot fallback needs window.snapdom; pass --source webview_native (or window_native) to use the native capture instead",
             error.message
@@ -204,13 +161,25 @@ pub fn legacy_error_outcome(tool: &str, error: WorkflowError) -> ExecutionOutcom
             EffectStatus::None,
         );
     }
-    let mut out = ExecutionOutcome::unknown(error);
-    if NON_MUTATING_LEASED_TOOLS.contains(&canonical) {
-        out.effect = EffectStatus::None;
+    if error.code == "outcome_unknown" {
+        let mut out = ExecutionOutcome::unknown(error);
+        // Plugins up to 0.17.12 report every error without a type like this,
+        // and lock the app for a minute unless it says `none`.
+        if READS.contains(&canonical) {
+            out.effect = EffectStatus::None;
+        }
+        out
+    } else if error.retryable_before_dispatch
+        || crate::error::NOTHING_RAN.contains(&error.code.as_str())
+    {
+        ExecutionOutcome::not_dispatched(error)
+    } else {
+        ExecutionOutcome::failed(error, EffectStatus::None)
     }
-    out
 }
 
+/// Adapter for known legacy tool contracts. It deliberately does not inspect
+/// arbitrary query results for business `error`, `ok`, or `found` fields.
 pub fn legacy_outcome(tool: &str, value: Value) -> ExecutionOutcome {
     let canonical = tool.strip_prefix("webview_").unwrap_or(tool);
     let mut out = ExecutionOutcome::completed(value, EffectStatus::Possible);
@@ -249,37 +218,75 @@ pub fn legacy_outcome(tool: &str, value: Value) -> ExecutionOutcome {
 mod tests {
     use super::*;
     #[test]
-    fn legacy_errors_are_effect_free_only_for_read_only_tools() {
-        let error = || WorkflowError::new("outcome_unknown", "dispatching", "failed");
+    fn a_returned_error_is_a_definite_failure_without_effect_for_every_tool() {
         for tool in [
             "dom_snapshot",
-            "webview_dom_snapshot",
             "screenshot",
             "wait_for",
-        ] {
-            let out = legacy_error_outcome(tool, error());
-            assert_eq!(out.execution, ExecutionStatus::OutcomeUnknown, "{tool}");
-            assert_eq!(out.effect, EffectStatus::None, "{tool}");
-        }
-        for tool in [
             "interact",
             "webview_keyboard",
             "ipc_execute_command",
             "execute_js",
         ] {
+            let out = legacy_error_outcome(
+                tool,
+                WorkflowError::new("execution_failed", "executing", "failed"),
+            );
+            assert_eq!(out.execution, ExecutionStatus::Failed, "{tool}");
+            assert_eq!(out.effect, EffectStatus::None, "{tool}");
+        }
+        let unknown = legacy_error_outcome(
+            "ipc_capture",
+            WorkflowError::new("outcome_unknown", "dispatching", "page went away"),
+        );
+        assert_eq!(unknown.execution, ExecutionStatus::OutcomeUnknown);
+        assert_eq!(unknown.effect, EffectStatus::Possible);
+        let mut busy = WorkflowError::new("capture_context_changed", "capturing", "reloaded");
+        busy.retryable_before_dispatch = true;
+        let invalid = WorkflowError::new("invalid_arguments", "preparing", "waitMs");
+        for refused in [busy, invalid] {
             assert_eq!(
-                legacy_error_outcome(tool, error()).effect,
-                EffectStatus::Possible,
-                "{tool}"
+                legacy_error_outcome("screenshot", refused).execution,
+                ExecutionStatus::NotDispatched
             );
         }
     }
 
     #[test]
+    fn a_read_that_a_released_plugin_reports_as_unknown_had_no_effect() {
+        for (tool, effect) in [
+            ("webview_screenshot", EffectStatus::None),
+            ("webview_dom_snapshot", EffectStatus::None),
+            ("webview_find_element", EffectStatus::None),
+            ("webview_get_styles", EffectStatus::None),
+            ("webview_wait_for", EffectStatus::None),
+            ("wait", EffectStatus::None),
+            ("webview_interact", EffectStatus::Possible),
+            ("webview_execute_js", EffectStatus::Possible),
+            ("ipc_execute_command", EffectStatus::Possible),
+        ] {
+            let error = WorkflowError::new("outcome_unknown", "dispatching", "Unknown mode");
+            let out = legacy_error_outcome(tool, error);
+            assert_eq!(out.execution, ExecutionStatus::OutcomeUnknown, "{tool}");
+            assert_eq!(out.effect, effect, "{tool}");
+        }
+    }
+
+    #[test]
+    fn errors_from_a_newer_plugin_still_parse() {
+        let error: WorkflowError = serde_json::from_value(json!({
+            "code":"not_actionable","stage":"resolving","message":"covered","reason":"covered",
+            "addedLater":true
+        }))
+        .unwrap();
+        assert_eq!(error.reason.as_deref(), Some("covered"));
+    }
+
+    #[test]
     fn a_missing_dom_renderer_is_a_definite_effect_free_screenshot_failure() {
         let error = WorkflowError::new(
-            "outcome_unknown",
-            "dispatching",
+            "execution_failed",
+            "executing",
             "Screenshot failed: execution_failed: snapdom not available — install @zumer/snapdom",
         );
         let out = legacy_error_outcome("screenshot", error);
@@ -323,10 +330,7 @@ mod tests {
         assert!(!out.is_success(true));
     }
     #[test]
-    fn error_codes_are_stable_and_unique() {
-        let unique: std::collections::HashSet<_> = ERROR_CODES.iter().collect();
-        assert_eq!(unique.len(), ERROR_CODES.len());
-        assert!(ERROR_CODES.contains(&"outcome_unknown"));
+    fn the_unknown_status_keeps_its_name() {
         assert_eq!(
             serde_json::to_value(ExecutionStatus::OutcomeUnknown).unwrap(),
             json!("outcome_unknown")

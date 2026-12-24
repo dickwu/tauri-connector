@@ -22,7 +22,9 @@
 //!     snapshotMode: 'ai',
 //!     refs: JSON.stringify(snapshotResult.refs),
 //!     meta: JSON.stringify(snapshotResult.meta),
-//!   }
+//!   },
+//!   // With Tauri's isolation pattern, a call with `payload` alone is dropped.
+//!   from: 'app',
 //! });
 //! ```
 
@@ -30,6 +32,7 @@ use serde::Deserialize;
 use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
 use tauri::{AppHandle, Listener, Manager, Wry};
 
+mod artifacts;
 mod bridge;
 mod capabilities;
 pub(crate) mod capture;
@@ -41,6 +44,7 @@ mod mcp_tool_schema;
 mod mcp_tools;
 mod net;
 pub(crate) mod picker;
+mod pid_file;
 mod project;
 mod protocol;
 mod runtime;
@@ -51,14 +55,13 @@ mod webview_url;
 mod workflow;
 
 use bridge::Bridge;
+use pid_file::{PidFacts, remove_own_pid_file, write_instance_file};
 use server::Server;
 
-/// Bridge port shared with the `on_page_load` re-injection hook. Set once when
-/// the bridge starts; a single bridge exists per process (the plugin has a
-/// `links` key, so only one instance can be registered).
-static BRIDGE_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+/// Set once when the bridge starts; a single bridge exists per process (the
+/// plugin has a `links` key, so only one instance can be registered).
 static BRIDGE_HANDLE: std::sync::OnceLock<Bridge> = std::sync::OnceLock::new();
-/// The `.connector.json` this process wrote, removed on `RunEvent::Exit`.
+/// The discovery record this process wrote, removed on `RunEvent::Exit`.
 static PID_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 use state::{DomEntry, EventEntry, IpcEvent, LogEntry, PluginState, RuntimeEntry};
 
@@ -122,16 +125,12 @@ fn default_main() -> String {
 #[tauri::command]
 async fn push_dom(app: AppHandle, payload: PushDomPayload) -> Result<(), String> {
     let state = app.state::<PluginState>();
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
 
     let refs: state::RefMap =
         serde_json::from_str(&payload.refs).map_err(|e| format!("Invalid refs JSON: {e}"))?;
     let meta: state::SnapshotMeta = serde_json::from_str(&payload.meta).unwrap_or_default();
 
-    let _generation = state
+    state
         .push_dom(DomEntry {
             window_id: payload.window_id,
             html: payload.html,
@@ -140,11 +139,8 @@ async fn push_dom(app: AppHandle, payload: PushDomPayload) -> Result<(), String>
             snapshot_mode: payload.snapshot_mode,
             refs,
             meta,
-            timestamp,
-            search_text: String::new(),
-            snapshot_id: None,
-            generation: 0,
-            explicit: false,
+            timestamp: handlers::now_ms(),
+            ..Default::default()
         })
         .await;
 
@@ -304,6 +300,125 @@ async fn push_runtime(app: AppHandle, payload: PushRuntimePayload) -> Result<(),
         })
         .await;
     Ok(())
+}
+
+/// A page's own report that its document is usable. The bridge handshake says
+/// the same earlier, unless the page's CSP blocks the bridge socket.
+#[tauri::command]
+fn page_ready(webview: tauri::Webview, key: String) {
+    if let Some(bridge) = BRIDGE_HANDLE.get() {
+        bridge.page_ready(webview.label(), &key);
+    }
+}
+
+// ============ Webview events ============
+
+/// Runs before any app script in every document: page state and the early
+/// console buffer, the runtime bootstrap, and IPC capture, so calls made while
+/// the page starts can be captured too.
+fn document_start_script() -> String {
+    format!(
+        "{}\n{}\nif(window.top===window)({})(window);",
+        bridge::early_init_script(),
+        runtime::initialization_script(),
+        include_str!("capture/page.js")
+            .trim_end()
+            .trim_end_matches(';')
+    )
+}
+
+/// The window shows a new document, so what is kept about its page no longer
+/// holds.
+fn leave_page(state: &PluginState, label: &str) {
+    state.capture.window_closed(label);
+    state.picker.page_changed(label);
+    state.dom_cache.page_started(label);
+}
+
+fn forget_window(state: &PluginState, label: &str) {
+    state.capture.window_closed(label);
+    state.picker.window_closed(label);
+    state.dom_cache.window_closed(label);
+}
+
+fn on_run_event(app: &AppHandle, event: &tauri::RunEvent) {
+    match event {
+        tauri::RunEvent::Exit => {
+            if let Some(path) = PID_FILE.get() {
+                remove_own_pid_file(path, std::process::id());
+            }
+        }
+        tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Destroyed,
+            ..
+        } => {
+            identity::window_destroyed(label);
+            if let Some(bridge) = BRIDGE_HANDLE.get() {
+                bridge.window_destroyed(label);
+            }
+            if let Some(state) = app.try_state::<PluginState>() {
+                forget_window(&state, label);
+            }
+        }
+        tauri::RunEvent::WindowEvent { label, .. } => {
+            if let Some(bridge) = BRIDGE_HANDLE.get() {
+                bridge.window_changed(label);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The URL a window still shows when its webview is about to go to another
+/// one. Only macOS needs it, and asks on the main thread, so there is no wait.
+fn shown_url(webview: &tauri::Webview) -> Option<tauri::Url> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let window = webview.app_handle().get_webview_window(webview.label())?;
+    webview_url::current(&window).ok()
+}
+
+/// `Started` means a new document was committed. `Finished` can come much
+/// later: it waits for every image.
+fn on_page_load(webview: &tauri::Webview, payload: &tauri::webview::PageLoadPayload<'_>) {
+    let label = webview.label();
+    let app = webview.app_handle();
+    let bridge = BRIDGE_HANDLE.get();
+    let started = matches!(payload.event(), tauri::webview::PageLoadEvent::Started);
+    if started {
+        match bridge {
+            Some(bridge) => bridge.page_started(label),
+            None => identity::page_navigation(label),
+        }
+        if let Some(state) = app.try_state::<PluginState>() {
+            leave_page(&state, label);
+        }
+    } else {
+        let silent = match bridge {
+            Some(bridge) => bridge.page_finished(label),
+            None => {
+                identity::page_loaded(label);
+                true
+            }
+        };
+        if !silent {
+            return;
+        }
+    }
+    // The one-shot eval at setup/webview-created does not survive reloads or
+    // navigations (e.g. dev-server full reloads), so inject into every
+    // document, and again if it stayed silent until it finished; the
+    // __CONNECTOR_BRIDGE__ guard makes this idempotent.
+    if let Some(bridge) = bridge
+        && identity::origin_allowed(app, payload.url())
+    {
+        let _ = webview.eval(bridge::bridge_init_script(bridge.port(), label));
+        if !started {
+            bridge.report_page_ready(label);
+        }
+    }
 }
 
 // ============ Plugin Builder ============
@@ -493,20 +608,11 @@ impl ConnectorBuilder {
         }
 
         PluginBuilder::<Wry>::new("connector")
-            .js_init_script(format!("{}\n{}", bridge::early_init_script(), runtime::initialization_script()))
-            .on_webview_ready(|webview| { identity::window_instance_id(webview.label()); })
-            .on_event(|app, event| {
-                if let tauri::RunEvent::Exit = event
-                    && let Some(path) = PID_FILE.get()
-                {
-                    remove_own_pid_file(path, std::process::id());
-                }
-                if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } = event {
-                    identity::window_destroyed(label);
-                    if let Some(bridge)=BRIDGE_HANDLE.get() { bridge.window_destroyed(label); }
-                    if let Some(state)=app.try_state::<PluginState>() { state.capture.window_closed(label); state.picker.window_closed(label); }
-                }
+            .js_init_script(document_start_script())
+            .on_webview_ready(|webview| {
+                identity::window_instance_id(webview.label());
             })
+            .on_event(on_run_event)
             .invoke_handler(tauri::generate_handler![
                 push_dom,
                 push_logs,
@@ -516,30 +622,15 @@ impl ConnectorBuilder {
                 capture_self_test,
                 push_event,
                 push_runtime,
+                page_ready,
             ])
-            .on_page_load(|webview, payload| {
-                if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
-                    identity::page_navigation(webview.label());
-                    if let Some(state)=webview.app_handle().try_state::<PluginState>() {state.capture.window_closed(webview.label());state.picker.page_changed(webview.label());}
+            .on_navigation(|webview, url| {
+                if let Some(bridge) = BRIDGE_HANDLE.get() {
+                    bridge.navigation_requested(webview.label(), url, shown_url(webview).as_ref());
                 }
-                if matches!(payload.event(),tauri::webview::PageLoadEvent::Started) {return;}
-                identity::page_loaded(webview.label());
-                if !identity::origin_allowed(webview.app_handle(), payload.url()) { return; }
-                // Re-inject after each completed document load: the
-                // one-shot eval at setup/webview-created does not survive
-                // reloads or navigations (e.g. dev-server full reloads), which
-                // silently killed the bridge and snapshot engine until app
-                // restart. The __CONNECTOR_BRIDGE__ guard makes this idempotent.
-                if let Some(port) = BRIDGE_PORT.get() {
-                    let label = webview.label().to_string();
-                    let _ = webview.eval(bridge::bridge_init_script(*port, &label));
-                }
-                if matches!(payload.event(),tauri::webview::PageLoadEvent::Finished)
-                    && let (Some(bridge),Some(state))=(BRIDGE_HANDLE.get(),webview.app_handle().try_state::<PluginState>()) {
-                        let bridge=bridge.clone();let state=(*state).clone();let label=webview.label().to_owned();
-                        tauri::async_runtime::spawn(async move {state.capture.page_changed(&label,&state,&bridge).await;});
-                }
+                true
             })
+            .on_page_load(on_page_load)
             .setup(move |app, _api| {
                 if bind_address == "0.0.0.0" || bind_address == "::" {
                     eprintln!(
@@ -554,16 +645,17 @@ impl ConnectorBuilder {
                     .unwrap_or_else(|_| std::env::temp_dir())
                     .join(".tauri-connector");
 
-                let mut plugin_state = match PluginState::new(log_dir.clone()) {
+                let plugin_state = match PluginState::new(log_dir.clone()) {
                     Ok(s) => s,
                     Err(e) => {
                         eprintln!("[connector] Failed to init log dir: {e}, falling back to temp dir");
-                        PluginState::new(std::env::temp_dir().join(".tauri-connector"))
-                            .expect("temp dir should be writable")
+                        let mut fallback = PluginState::new(std::env::temp_dir().join(".tauri-connector"))
+                            .expect("temp dir should be writable");
+                        // Logging fallback must never create a fresh workflow identity namespace.
+                        fallback.workflow = std::sync::Arc::new(workflow::WorkflowService::new(log_dir.join("workflow")));
+                        fallback
                     }
                 };
-                // Logging fallback must never create a fresh workflow identity namespace.
-                plugin_state.workflow = std::sync::Arc::new(workflow::WorkflowService::new(log_dir.join("workflow")));
                 if !workflow_storage_available {plugin_state.workflow.disable_storage();}
                 plugin_state.workflow.set_token(workflow_token.clone());
                 plugin_state.capture.set_preview_commands(preview_commands);
@@ -571,7 +663,9 @@ impl ConnectorBuilder {
                 app.manage(plugin_state.clone());
 
                 let handle = app.clone();
-                let log_dir_for_pid = log_dir.clone();
+                // Shared by every running instance of this app.
+                let base_dir = log_dir;
+                let instance_dir = plugin_state.log_dir.clone();
                 let late_arbiter = plugin_state.workflow.resources.clone();
 
                 tauri::async_runtime::spawn(async move {
@@ -580,7 +674,7 @@ impl ConnectorBuilder {
                     // that points at whichever app now owns the port.
                     let record_failure = |error: &str, ws_port: u16| {
                         let config = handle.config();
-                        if let Some(path) = write_pid_file(
+                        if let Some(path) = write_instance_file(
                             PidFacts {
                                 ws_port,
                                 mcp_port: None,
@@ -590,7 +684,8 @@ impl ConnectorBuilder {
                             &config.product_name.clone().unwrap_or_default(),
                             &config.identifier,
                             project::current(&handle),
-                            &log_dir_for_pid,
+                            &base_dir,
+                            &instance_dir,
                         ) {
                             let _ = PID_FILE.set(path);
                         }
@@ -608,7 +703,7 @@ impl ConnectorBuilder {
                     // apps sharing the default ranges keep their ports.
                     let remember_ports = workflow_storage_available
                         && net::remember_ports_enabled(std::env::var(connector_client::ports::REMEMBER_PORTS_VAR).ok().as_deref());
-                    let remembered = if remember_ports { net::RememberedPorts::load(&log_dir_for_pid) } else { net::RememberedPorts::default() };
+                    let remembered = if remember_ports { net::RememberedPorts::load(&base_dir) } else { net::RememberedPorts::default() };
                     let port_plan = port_plan.with_preferred(remembered.ws);
                     let mcp_port_plan = mcp_port_plan.with_preferred(remembered.mcp);
                     // 1. Start internal bridge (JS <-> plugin via WebSocket)
@@ -628,14 +723,25 @@ impl ConnectorBuilder {
                         }
                     }));
 
-                    // 1b. Set app handle on bridge for eval fallback
+                    // 1b. Capture follows a window into its new documents.
+                    let capture_state = plugin_state.clone();
+                    bridge.set_page_ready_hook(std::sync::Arc::new(move |label| {
+                        let (state, label) = (capture_state.clone(), label.to_owned());
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(bridge) = BRIDGE_HANDLE.get() {
+                                state.capture.page_changed(&label, &state, bridge).await;
+                            }
+                        });
+                    }));
+
+                    // 1c. Set app handle on bridge for eval fallback
                     bridge.set_app_handle(handle.clone()).await;
-                    let _ = BRIDGE_PORT.set(bridge.port());
                     let _ = BRIDGE_HANDLE.set(bridge.clone());
 
                     // 2. Inject bridge JS into all current webviews
                     for (label, window) in handle.webview_windows() {
-                        if !webview_url::current(&window).is_ok_and(|url|identity::origin_allowed(&handle, &url)) { continue; }
+                        let url = webview_url::current_async(&window, std::time::Duration::from_secs(2)).await;
+                        if !url.is_ok_and(|url|identity::origin_allowed(&handle, &url)) { continue; }
                         let init_script = bridge::bridge_init_script(bridge.port(), &label);
                         if let Err(e) = window.eval(&init_script) {
                             eprintln!("[connector] Failed to inject bridge script: {e}");
@@ -724,11 +830,11 @@ impl ConnectorBuilder {
                     if remember_ports {
                         remembered
                             .update(Some(ws_port), &port_plan, mcp_port_actual, &mcp_port_plan)
-                            .save(&log_dir_for_pid);
+                            .save(&base_dir);
                     }
 
                     // 7. Write PID file so bun scripts can auto-discover ports
-                    if let Some(path) = write_pid_file(
+                    if let Some(path) = write_instance_file(
                         PidFacts {
                             ws_port,
                             mcp_port: mcp_port_actual,
@@ -738,7 +844,8 @@ impl ConnectorBuilder {
                         &config.product_name.clone().unwrap_or_default(),
                         &config.identifier,
                         project::current(&handle),
-                        &log_dir_for_pid,
+                        &base_dir,
+                        &instance_dir,
                     ) {
                         let _ = PID_FILE.set(path);
                     }
@@ -761,219 +868,31 @@ pub fn init() -> TauriPlugin<Wry> {
     ConnectorBuilder::new().build()
 }
 
-/// Directory for `.connector.json`: the nearest `target` ancestor of the
-/// executable (covers `target/debug`, `target/<triple>/release` and `.app`
-/// bundles built under `target/`), otherwise `fallback` (the log dir), so the
-/// file never lands inside an app bundle or next to an installed binary.
-fn pid_file_dir(exe: &std::path::Path, fallback: &std::path::Path) -> std::path::PathBuf {
-    exe.ancestors()
-        .skip(1)
-        .find(|dir| dir.file_name().is_some_and(|name| name == "target"))
-        .unwrap_or(fallback)
-        .to_path_buf()
-}
-
-/// Remove the PID file only if it still describes this process; another
-/// instance sharing the target dir may have replaced it.
-fn remove_own_pid_file(path: &std::path::Path, pid: u32) {
-    let owned = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|info| info.get("pid").and_then(serde_json::Value::as_u64))
-        == Some(u64::from(pid));
-    if owned {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-/// Write a `.connector.json` PID file (see [`pid_file_dir`]) so scripts can auto-discover ports.
-/// Returns the path if successful (for cleanup on exit).
-/// What a PID file says about the connector's endpoints.
-struct PidFacts<'a> {
-    ws_port: u16,
-    mcp_port: Option<u16>,
-    bridge_port: u16,
-    /// Set when the connector did not start; `ws_port` is then the port it
-    /// was asked for (0 for a range).
-    startup_error: Option<&'a str>,
-}
-
-/// A failed start must not replace the PID file of another process whose
-/// connector is running (two copies of one app sharing a target dir).
-fn keeps_live_pid_file(
-    existing: Option<&serde_json::Value>,
-    own_pid: u32,
-    alive: impl Fn(u32) -> bool,
-) -> bool {
-    let Some(existing) = existing else {
-        return false;
-    };
-    let Some(pid) = existing
-        .get("pid")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|pid| u32::try_from(pid).ok())
-    else {
-        return false;
-    };
-    let failed = existing
-        .get("startup_error")
-        .is_some_and(|error| !error.is_null());
-    pid != own_pid && !failed && alive(pid)
-}
-
-fn write_pid_file(
-    facts: PidFacts<'_>,
-    app_name: &str,
-    app_id: &str,
-    project: &project::Project,
-    log_dir: &std::path::Path,
-) -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let target_dir = pid_file_dir(&exe, log_dir);
-    if let Err(e) = std::fs::create_dir_all(&target_dir) {
-        eprintln!("[connector] Failed to create PID file directory: {e}");
-        return None;
-    }
-
-    let pid_path = target_dir.join(".connector.json");
-    let pid = std::process::id();
-    let PidFacts {
-        ws_port,
-        mcp_port,
-        bridge_port,
-        startup_error,
-    } = facts;
-    if startup_error.is_some() {
-        let existing = std::fs::read_to_string(&pid_path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-        if keeps_live_pid_file(
-            existing.as_ref(),
-            pid,
-            connector_client::discovery::pid_is_alive,
-        ) {
-            eprintln!(
-                "[connector] Left {} alone: it belongs to another running connector",
-                pid_path.display()
-            );
-            return None;
-        }
-    }
-
-    let mut info = serde_json::json!({
-        "pid": pid,
-        "ws_port": ws_port,
-        "mcp_port": mcp_port,
-        "bridge_port": bridge_port,
-        "app_name": app_name,
-        "app_id": app_id,
-        "app_instance_id": identity::app_instance_id(),
-        "project_name": project.name,
-        "project_root": project.root.as_ref().map(|root| root.to_string_lossy().into_owned()),
-        "cargo_package": project.cargo_package,
-        "log_dir": log_dir.to_string_lossy(),
-        "exe": exe.to_string_lossy(),
-        "started_at": identity::started_at(),
-        "pid_file": pid_path.to_string_lossy(),
-    });
-    if let Some(error) = startup_error {
-        info["startup_error"] = serde_json::Value::from(error);
-    }
-
-    let tmp_path = pid_path.with_extension("json.tmp");
-    match std::fs::write(&tmp_path, serde_json::to_string_pretty(&info).ok()?)
-        .and_then(|_| std::fs::rename(&tmp_path, &pid_path))
-    {
-        Ok(()) => {
-            println!("[connector] PID file: {}", pid_path.display());
-            Some(pid_path)
-        }
-        Err(e) => {
-            eprintln!("[connector] Failed to write PID file: {e}");
-            None
-        }
-    }
-}
-
 #[cfg(test)]
-mod pid_file_tests {
-    use super::{pid_file_dir, remove_own_pid_file};
-    use std::path::Path;
+mod tests {
+    use super::*;
 
-    #[test]
-    fn pid_file_goes_to_the_nearest_target_dir() {
-        let fallback = Path::new("/data/logs");
-        for (exe, expected) in [
-            ("/p/src-tauri/target/debug/app", "/p/src-tauri/target"),
-            ("/p/target/aarch64-apple-darwin/release/app", "/p/target"),
-            (
-                "/p/target/release/bundle/macos/App.app/Contents/MacOS/App",
-                "/p/target",
-            ),
-        ] {
-            assert_eq!(pid_file_dir(Path::new(exe), fallback), Path::new(expected));
-        }
-    }
-
-    #[test]
-    fn installed_apps_use_the_fallback_dir() {
-        let fallback = Path::new("/data/logs");
-        for exe in [
-            "/Applications/App.app/Contents/MacOS/App",
-            "/usr/local/bin/app",
-            "/home/me/target-app/app",
-        ] {
-            assert_eq!(pid_file_dir(Path::new(exe), fallback), fallback);
-        }
-    }
-
-    #[test]
-    fn exit_cleanup_only_removes_our_own_pid_file() {
-        let dir = std::env::temp_dir().join(format!("connector-pid-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(".connector.json");
-
-        std::fs::write(&path, r#"{"pid": 41}"#).unwrap();
-        remove_own_pid_file(&path, 42);
-        assert!(path.exists(), "another instance's file is kept");
-
-        std::fs::write(&path, r#"{"pid": 42}"#).unwrap();
-        remove_own_pid_file(&path, 42);
-        assert!(!path.exists());
-
-        remove_own_pid_file(&path, 42); // missing file is fine
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_failed_start_replaces_a_stale_pid_file_but_not_a_live_one() {
-        let alive = |pid: u32| pid == 7;
-        let file = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+    /// An agent must not work with the cached DOM of a page that is gone.
+    #[tokio::test]
+    async fn the_cached_dom_does_not_outlive_its_page_or_window() {
+        let dir = std::env::temp_dir().join(format!("connector-lib-{}", uuid::Uuid::new_v4()));
+        let state = PluginState::new(dir.clone()).unwrap();
+        let entry = DomEntry {
+            window_id: "main".into(),
+            snapshot: "- button".into(),
+            ..Default::default()
+        };
+        state.push_dom(entry).await;
+        let current = async || state.read_dom("main", false, |_| ()).await.is_some();
+        assert!(current().await);
+        leave_page(&state, "main");
+        assert!(!current().await);
         assert!(
-            !super::keeps_live_pid_file(None, 42, alive),
-            "no file: write one"
+            state.get_dom("main").await.is_some(),
+            "still shown on request"
         );
-        assert!(
-            !super::keeps_live_pid_file(Some(&file(r#"{"pid": 9, "ws_port": 9555}"#)), 42, alive),
-            "a dead app's file is replaced"
-        );
-        assert!(
-            !super::keeps_live_pid_file(Some(&file(r#"{"pid": 42, "ws_port": 9555}"#)), 42, alive),
-            "our own file is replaced"
-        );
-        assert!(
-            super::keeps_live_pid_file(Some(&file(r#"{"pid": 7, "ws_port": 9555}"#)), 42, alive),
-            "another running connector keeps its file"
-        );
-        assert!(
-            !super::keeps_live_pid_file(
-                Some(&file(
-                    r#"{"pid": 7, "ws_port": 9555, "startup_error": "port in use"}"#
-                )),
-                42,
-                alive
-            ),
-            "another failed start does not block the newest report"
-        );
+        forget_window(&state, "main");
+        assert!(state.get_dom("main").await.is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

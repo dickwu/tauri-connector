@@ -12,7 +12,8 @@ use std::future::Future;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::outcome::{legacy_outcome, EffectStatus, ExecutionOutcome, WorkflowError};
+use crate::error::ConnectorError;
+use crate::outcome::{legacy_outcome, ExecutionOutcome, WorkflowError};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -201,42 +202,34 @@ impl BatchSpec {
     }
 }
 
-/// Legacy compatibility belongs only to tools whose published contract uses
-/// a top-level error string. Query/eval data is never interpreted as an error.
+/// A dispatcher error keeps its own code and dispatch state. Only tools whose
+/// published contract uses a top-level error string fail through a result:
+/// query and eval data is never interpreted as an error.
 fn adapt_legacy(tool: &str, result: Result<Value, String>) -> ExecutionOutcome {
-    match result {
-        Err(message) => ExecutionOutcome::unknown(WorkflowError::new(
-            "outcome_unknown",
-            "dispatching",
-            message,
-        )),
-        Ok(value) => {
-            if matches!(
-                tool,
-                "webview_interact"
-                    | "webview_keyboard"
-                    | "webview_wait_for"
-                    | "webview_act_and_verify"
-                    | "webview_locator"
-                    | "webview_select_option"
-                    | "webview_scroll"
-            ) {
-                if let Some(message) = value.get("error").and_then(Value::as_str) {
-                    let mut outcome = ExecutionOutcome::failed(
-                        WorkflowError::new(
-                            "execution_failed",
-                            "executing",
-                            format!("{message} — {value}"),
-                        ),
-                        EffectStatus::Possible,
-                    );
-                    outcome.data = value;
-                    return outcome;
-                }
-            }
-            legacy_outcome(tool, value)
+    let value = match result {
+        Ok(value) => value,
+        Err(error) => return ConnectorError::parse(&error).into_outcome(),
+    };
+    let reports_errors = matches!(
+        tool,
+        "webview_interact"
+            | "webview_keyboard"
+            | "webview_wait_for"
+            | "webview_act_and_verify"
+            | "webview_locator"
+            | "webview_select_option"
+            | "webview_scroll"
+    );
+    if let (true, Some(message)) = (reports_errors, value["error"].as_str()) {
+        let message = format!("{message} — {value}");
+        let mut outcome = ConnectorError::parse(&value.to_string()).into_outcome();
+        if let Some(error) = &mut outcome.error {
+            error.message = message;
         }
+        outcome.data = value;
+        return outcome;
     }
+    legacy_outcome(tool, value)
 }
 
 /// Batch screenshots use durable references by default. The legacy explicit

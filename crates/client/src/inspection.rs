@@ -3,6 +3,10 @@ use serde_json::{json, Map, Value};
 
 pub const INSPECTION_PROTOCOL_VERSION: u64 = 1;
 
+/// Largest image an MCP result carries inline, and the byte budget both MCP
+/// servers send with a screenshot unless the caller set one: 4 MiB as base64.
+pub const MCP_IMAGE_MAX_BYTES: u64 = 3 * 1024 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct PickerRequest {
     pub action: String,
@@ -189,28 +193,19 @@ pub fn picker_mcp_content(mut report: Value, include_image: bool) -> Value {
             .and_then(|v| v.get("status"))
             .and_then(Value::as_str)
             == Some("applied");
-        if include_image && redacted {
+        if include_image {
             let payload = payload
                 .unwrap_or_else(|| json!({"base64":base64,"mimeType":screenshot.get("mimeType")}));
-            if let (Some(data), Some(mime)) = (
-                payload.get("base64").and_then(Value::as_str),
-                payload.get("mimeType").and_then(Value::as_str),
-            ) {
-                if ["image/png", "image/jpeg", "image/webp"].contains(&mime)
-                    && data.len() <= 4 * 1024 * 1024
-                {
-                    image = Some(json!({"type":"image","data":data,"mimeType":mime}));
+            match image_block(&payload["base64"], &payload["mimeType"], redacted) {
+                Ok(block) => image = Some(block),
+                Err(reason) if screenshot.get("status") == Some(&json!("captured")) => {
+                    // The app may have left the image out itself and said why.
+                    screenshot
+                        .entry("imageOmissionReason")
+                        .or_insert_with(|| json!(reason));
                 }
+                Err(_) => {}
             }
-        }
-        if include_image
-            && image.is_none()
-            && screenshot.get("status").and_then(Value::as_str) == Some("captured")
-        {
-            screenshot.insert(
-                "imageOmissionReason".into(),
-                json!("image_unavailable_or_output_budget"),
-            );
         }
     }
     let mut content = vec![json!({"type":"text","text":report.to_string()})];
@@ -223,26 +218,23 @@ pub fn picker_mcp_content(mut report: Value, include_image: bool) -> Value {
     json!({"content":content,"structuredContent":report,"isError":is_error})
 }
 
+/// Flat on purpose: model APIs reject or drop `oneOf`, `anyOf` and `allOf` at
+/// the root of a tool schema. `PickerRequest::parse` enforces which fields go
+/// with which action; the descriptions say so.
 pub fn picker_schema() -> Value {
-    let start = json!({"type":"object","additionalProperties":false,"properties":{
-        "action":{"const":"start"},"authToken":{"type":"string"},
-        "windowId":{"type":"string","minLength":1,"default":"main"},
-        "requestKey":{"type":"string","minLength":1,"maxLength":128,"description":"At most 128 UTF-8 bytes. Reuse only for the same logical selection within retainedUntil."},
-        "timeoutMs":{"type":"integer","minimum":5000,"maximum":120000,"default":60000},
-        "timeout":{"type":"integer","minimum":5000,"maximum":120000,"description":"Milliseconds alias; if both given values must match"},
-        "waitMs":{"type":"integer","minimum":0,"maximum":10000,"description":"Default 0 for explicit start, 10000 for omitted action; never renews the picker deadline"},
-        "captureScreenshot":{"type":"boolean","default":true},
-        "screenshotSource":{"enum":["auto","webview_native","window_native","dom_rendering"],"default":"auto"},
-        "includeImage":{"type":"boolean","default":false}
-    },"allOf":[{"if":{"properties":{"captureScreenshot":{"const":false}},"required":["captureScreenshot"]},"then":{"not":{"anyOf":[{"required":["screenshotSource"]},{"properties":{"includeImage":{"const":true}},"required":["includeImage"]}]}}}]});
-    let get = json!({"type":"object","additionalProperties":false,"required":["action","pickerId"],"properties":{
-        "action":{"const":"get"},"authToken":{"type":"string"},"pickerId":{"type":"string","minLength":1},
-        "waitMs":{"type":"integer","minimum":0,"maximum":10000,"default":0},"includeImage":{"type":"boolean","default":false}
-    }});
-    let cancel = json!({"type":"object","additionalProperties":false,"required":["action","pickerId"],"properties":{
-        "action":{"const":"cancel"},"authToken":{"type":"string"},"pickerId":{"type":"string","minLength":1}
-    }});
-    json!({"type":"object","oneOf":[start,get,cancel]})
+    json!({"type":"object","additionalProperties":false,"properties":{
+        "action":{"type":"string","enum":["start","get","cancel"],"description":"Omit it to start and wait up to 10 s. get and cancel require pickerId; cancel takes only pickerId and authToken"},
+        "pickerId":{"type":"string","minLength":1,"description":"The handle that start returned; for get and cancel only"},
+        "authToken":{"type":"string"},
+        "windowId":{"type":"string","minLength":1,"default":"main","description":"start only"},
+        "requestKey":{"type":"string","minLength":1,"maxLength":128,"description":"start only. At most 128 UTF-8 bytes; reuse it only for the same selection"},
+        "timeoutMs":{"type":"integer","minimum":5000,"maximum":120000,"default":60000,"description":"start only. How long the picker stays open"},
+        "timeout":{"type":"integer","minimum":5000,"maximum":120000,"description":"start only. Alias of timeoutMs; if both are given they must match"},
+        "waitMs":{"type":"integer","minimum":0,"maximum":10000,"description":"start and get. Default 0, or 10000 without action; never extends timeoutMs"},
+        "captureScreenshot":{"type":"boolean","default":true,"description":"start only. false excludes screenshotSource and includeImage:true"},
+        "screenshotSource":{"type":"string","enum":["auto","webview_native","window_native","dom_rendering"],"default":"auto","description":"start only"},
+        "includeImage":{"type":"boolean","default":false,"description":"start and get. Return the screenshot as an image"}
+    }})
 }
 
 pub fn new_request_key() -> String {
@@ -288,28 +280,68 @@ pub fn protected_artifact_args(args: &Value) -> Result<Value, Value> {
     Ok(args)
 }
 
+/// An MCP image block, or the reason there is none.
+fn image_block(data: &Value, mime: &Value, redacted: bool) -> Result<Value, &'static str> {
+    let Some(data) = data.as_str() else {
+        return Err("image_unavailable");
+    };
+    if !redacted {
+        Err("redaction_not_verified")
+    } else if !is_image(mime) {
+        Err("unsupported_image_type")
+    } else if data.len() as u64 > MCP_IMAGE_MAX_BYTES / 3 * 4 {
+        Err("image_too_large")
+    } else {
+        Ok(json!({"type":"image","data":data,"mimeType":mime}))
+    }
+}
+
+fn is_image(mime: &Value) -> bool {
+    ["image/png", "image/jpeg", "image/webp"]
+        .iter()
+        .any(|known| mime == known)
+}
+
+/// Move the image out of `report` into an MCP image block. A report that
+/// carries a redaction status is only believed when that status is `applied`.
+fn take_image(report: &mut Value, require_redaction: bool) -> Option<Value> {
+    let redacted = report
+        .get("redaction")
+        .or_else(|| report.pointer("/artifact/redaction"))
+        .map_or(!require_redaction, |redaction| {
+            redaction.get("status").unwrap_or(redaction) == "applied"
+        });
+    let data = report.as_object_mut()?.remove("base64")?;
+    match image_block(&data, &report["mimeType"], redacted) {
+        Ok(block) => Some(block),
+        Err(reason) => {
+            report["imageOmissionReason"] = json!(reason);
+            None
+        }
+    }
+}
+
+/// Take every `{base64, mimeType}` image at the top level or one level down
+/// (`screenshot`, `artifact`) out of a result, as MCP image blocks. Where an
+/// image cannot be shown, `imageOmissionReason` says why.
+pub fn lift_images(result: &mut Value) -> Vec<Value> {
+    ["", "/screenshot", "/artifact"]
+        .iter()
+        .filter_map(|path| {
+            let report = result.pointer_mut(path)?;
+            is_image(report.get("mimeType")?)
+                .then(|| take_image(report, false))
+                .flatten()
+        })
+        .collect()
+}
+
+/// Unused here since `tool_command::tool_result`. Released 0.17 plugins call it
+/// and accept any 0.17 version of this crate, so it can only go with 0.18.
 pub fn image_mcp_content(mut report: Value, require_redaction: bool) -> Value {
-    let bytes = report.as_object_mut().and_then(|v| v.remove("base64"));
-    let allowed = !require_redaction
-        || report
-            .pointer("/redaction/status")
-            .or_else(|| report.pointer("/artifact/redaction/status"))
-            .and_then(Value::as_str)
-            == Some("applied");
-    let image = bytes
-        .as_ref()
-        .and_then(Value::as_str)
-        .filter(|data| allowed && data.len() <= 4 * 1024 * 1024)
-        .zip(report.get("mimeType").and_then(Value::as_str))
-        .filter(|(_, mime)| ["image/png", "image/jpeg", "image/webp"].contains(mime))
-        .map(|(data, mime)| json!({"type":"image","data":data,"mimeType":mime}));
-    if bytes.is_some() && image.is_none() {
-        report["imageOmissionReason"] = json!("redaction_or_output_budget");
-    }
+    let image = take_image(&mut report, require_redaction);
     let mut content = vec![json!({"type":"text","text":report.to_string()})];
-    if let Some(image) = image {
-        content.push(image);
-    }
+    content.extend(image);
     json!({"content":content,"structuredContent":report})
 }
 

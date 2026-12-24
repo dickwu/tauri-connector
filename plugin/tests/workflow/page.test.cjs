@@ -1,9 +1,22 @@
-// Real Chromium DOM tests using the repository's locked Playwright and React.
+// Real browser DOM tests using the repository's locked Playwright and React: in
+// Chromium, or in the browser CONNECTOR_TEST_BROWSER names.
 // Run: node plugin/tests/workflow/page.test.cjs
-const { readFile } = require('node:fs/promises');
+const { readFileSync } = require('node:fs');
 const { createServer } = require('node:http');
 const { join } = require('node:path');
-const { chromium } = require('playwright');
+const playwright = require('playwright');
+const engine = process.env.CONNECTOR_TEST_BROWSER || 'chromium';
+if (!['chromium', 'webkit'].includes(engine)) throw new Error(`CONNECTOR_TEST_BROWSER must be chromium or webkit, not ${engine}`);
+const source = path => readFileSync(join(__dirname, '../../src/workflow', path), 'utf8');
+
+// What mod.rs ships as `PAGE_JS`.
+function pageModule() {
+  const [, parts] = source('mod.rs').match(/PAGE_JS: &str = concat!\(\n([\s\S]*?)\n\);/u);
+  return parts.split(',\n').map(part => {
+    const file = part.match(/include_str!\("(.+)"\)/u);
+    return file ? source(file[1]) : JSON.parse(part);
+  }).join('');
+}
 
 async function browserTests(runtime) {
   const results = [];
@@ -113,13 +126,45 @@ async function browserTests(runtime) {
     equal(r.error.code, 'binding_type_mismatch'); equal(r.dispatched, false); equal(document.querySelector('input').value, 'keep');
     await call('cleanup', h);
   });
-  await test('hidden, disabled, readonly, covered and inert controls fail before dispatch', async () => {
-    for (const html of ['<input hidden>', '<input disabled>', '<input readonly>', '<input><div id="cover"></div>', '<div inert><input></div>']) {
+  await test('controls that nobody can use fail before dispatch and say why', async () => {
+    for (const [html, reason, ops = ['click', 'fill', 'type', 'press']] of [
+      ['<input hidden>', 'not_visible'], ['<input disabled>', 'disabled'], ['<div inert><input></div>', 'disabled'],
+      ['<input readonly>', 'not_editable', ['fill', 'type']], ['<input type="checkbox">', 'not_editable', ['fill', 'type']],
+      ['<input><div id="cover"></div>', 'covered'], ['<input style="position:fixed;left:-500px">', 'outside_viewport']
+    ]) for (const op of ops) {
       const h = await setup(html);
-      const r = await call('execute', { ...h, step: { op: 'fill', target: target('input'), value: 'forbidden' } });
-      equal(r.error.code, 'not_actionable'); equal(r.dispatched, false);
+      const before = document.activeElement;
+      const r = await call('execute', { ...h, step: { id: 'refused', op, target: target('input'), value: 'forbidden', key: 'a' } });
+      equal([op, r.error.code, r.error.reason, r.dispatched, r.error.retryableBeforeDispatch], [op, 'not_actionable', reason, false, true]);
+      if (reason === 'covered') assert(r.error.message.includes('<div id="cover">'), r.error.message);
+      equal(document.querySelector('input').value === 'forbidden', false); assert(document.activeElement === before, `${op} moved the focus`);
       await call('cleanup', h);
     }
+  });
+  await test('targets below the fold and in scrolled containers are brought into view', async () => {
+    const space = '<div style="height:3000px"></div>';
+    const h = await setup(`${space}<div id="list" style="height:120px;overflow:auto">${space}<button>Save</button><input>${space}</div>${space}`);
+    const shown = element => { const { top, bottom } = element.getBoundingClientRect(), list = document.querySelector('#list').getBoundingClientRect(); return top >= Math.max(0, list.top) && bottom <= Math.min(innerHeight, list.bottom); };
+    let clicks = 0; document.querySelector('button').onclick = () => clicks++;
+    for (const [op, css] of [['click', 'button'], ['fill', 'input'], ['type', 'input'], ['press', 'input']]) {
+      scrollTo(0, 0); document.querySelector('#list').scrollTop = 0;
+      const r = await call('execute', { ...h, step: { op, target: target(css), value: 'far', key: 'a' } });
+      assert(r.ok, `${op}: ${JSON.stringify(r)}`); assert(shown(document.querySelector(css)), `${op} left its target out of view`);
+    }
+    equal(clicks, 1); equal(document.querySelector('input').value, 'farfar');
+    scrollTo(0, 0);
+    await call('cleanup', h);
+  });
+  await test('a click is the whole gesture of a pointer', async () => {
+    const h = await setup('<button>Menu</button><div role="menu" hidden>Open</div>');
+    const button = document.querySelector('button'), seen = [];
+    for (const type of ['pointerdown', 'mousedown', 'focus', 'pointerup', 'mouseup', 'click']) button.addEventListener(type, () => seen.push(type));
+    button.addEventListener('pointerdown', () => { document.querySelector('[role=menu]').hidden = false; });
+    const r = await call('execute', { ...h, step: { op: 'click', target: target('button') } });
+    assert(r.ok, JSON.stringify(r)); equal(r.data.interactionMode, 'synthetic');
+    equal(seen, ['pointerdown', 'mousedown', 'focus', 'pointerup', 'mouseup', 'click']);
+    equal(document.querySelector('[role=menu]').hidden, false);
+    await call('cleanup', h);
   });
   await test('press targets and reports the actual focused object', async () => {
     const h = await setup('<input id="a"><input id="b">');
@@ -130,6 +175,30 @@ async function browserTests(runtime) {
     assert(r.ok, JSON.stringify(r)); equal(received, 'Enter'); equal(r.data.target.id, 'b');
     r = await call('execute', { ...h, step: { op: 'press', key: 'Escape' } });
     equal(r.data.target.id, 'b');
+    await call('cleanup', h);
+  });
+  await test('a key has the codes and modifiers that shortcut handlers read', async () => {
+    const h = await setup('<input>');
+    const seen = [];
+    document.querySelector('input').addEventListener('keydown', event => {
+      seen.push([event.key, event.code, event.keyCode, event.ctrlKey]);
+      if (event.key === 'k') event.preventDefault();
+    });
+    let r = await call('execute', { ...h, step: { op: 'press', target: target('input'), key: 'Escape' } });
+    assert(r.ok, JSON.stringify(r)); equal(r.data.defaultPrevented, false);
+    r = await call('execute', { ...h, step: { op: 'press', target: target('input'), key: 'Control+k' } });
+    assert(r.ok, JSON.stringify(r)); equal(r.data.defaultPrevented, true);
+    equal(seen, [['Escape', 'Escape', 27, false], ['k', 'KeyK', 75, true]]);
+    await call('cleanup', h);
+  });
+  await test('a key without a target goes to the focus and leaves the page where it is', async () => {
+    const h = await setup('<input><div style="height:3000px"></div><div id="cover"></div>');
+    const input = document.querySelector('input'); let received = 0;
+    input.focus(); input.addEventListener('keydown', () => received++);
+    scrollTo(0, 1500); const { scrollY } = window;
+    const r = await call('execute', { ...h, step: { op: 'press', key: 'Escape' } });
+    assert(r.ok, JSON.stringify(r)); equal(received, 1); equal(window.scrollY, scrollY);
+    scrollTo(0, 0);
     await call('cleanup', h);
   });
   await test('duplicate in-flight step identity dispatches a click only once', async () => {
@@ -148,7 +217,7 @@ async function browserTests(runtime) {
     const h = await setup('<input id="before"><input id="after">');
     document.querySelector('#before').focus();
     const r = await call('execute', { ...h, step: { op: 'press', target: target('#after'), key: 'Unknown+Enter' } });
-    equal(r.error.code, 'unsupported_feature'); equal(r.dispatched, false); equal(document.activeElement.id, 'before');
+    equal(r.error.code, 'invalid_key'); equal(r.dispatched, false); equal(document.activeElement.id, 'before');
     await call('cleanup', h);
   });
   await test('application prevention and focus-time replacement never become successful fills', async () => {
@@ -165,12 +234,139 @@ async function browserTests(runtime) {
     let h = await setup('<input id="redirected"><input id="other">');
     document.querySelector('#redirected').onfocus = () => document.querySelector('#other').focus();
     let r = await call('execute', { ...h, step: { op: 'fill', target: target('#redirected'), value: 'wrong focus' } });
-    equal(r.error.code, 'not_actionable'); equal(document.querySelector('#redirected').value, '');
+    // The application saw the focus move, so this step cannot simply be tried again.
+    equal(r.error.code, 'execution_failed'); equal(r.dispatched, true); equal(document.querySelector('#redirected').value, '');
     await call('cleanup', h);
     h = await setup('<input id="field">');
     document.querySelector('#field').oninput = event => { event.target.outerHTML = '<input id="field" value="rejected">'; };
     r = await call('execute', { ...h, step: { op: 'fill', target: target('#field'), value: 'requested' } });
-    equal(r.error.code, 'execution_failed'); equal(r.dispatched, true);
+    equal(r.error.code, 'target_changed'); equal(r.dispatched, true);
+    await call('cleanup', h);
+  });
+  await test('a field that the application renders anew with the text is filled', async () => {
+    const h = await setup('<form><input id="first"></form>');
+    document.querySelector('form').addEventListener('input', event => {
+      const { value } = event.target; event.currentTarget.innerHTML = '<input id="second">'; document.querySelector('#second').value = value;
+    });
+    const r = await call('execute', { ...h, step: { op: 'fill', target: target('form input'), value: 'kept' } });
+    assert(r.ok, JSON.stringify(r)); equal([r.data.value, r.data.target.id], ['kept', 'second']); equal(document.querySelector('#second').value, 'kept');
+    await call('cleanup', h);
+  });
+  await test('a node that the focus gives to another row gets no input', async () => {
+    const row = target('.row', { entity: { attribute: 'data-row', value: '1' } });
+    for (const [html, op] of [
+      ['<input class="row" data-row="1">', 'fill'], ['<input class="row" data-row="1">', 'type'], ['<input class="row" data-row="1">', 'press'],
+      ['<input class="row" data-row="1" type="date">', 'fill'], ['<select class="row" data-row="1"><option></option><option>2026-01-31</option></select>', 'fill']
+    ]) {
+      const h = await setup(html);
+      const field = document.querySelector('.row'); const seen = [];
+      field.onfocus = () => field.setAttribute('data-row', '2');
+      for (const type of ['keydown', 'beforeinput', 'input', 'change']) field.addEventListener(type, () => seen.push(type));
+      const r = await call('execute', { ...h, step: { op, target: row, value: '2026-01-31', key: 'Enter' } });
+      equal([html, op, r.error?.code, r.dispatched, field.value, seen], [html, op, 'target_changed', true, '', []]);
+      await call('cleanup', h);
+    }
+  });
+  await test('a field that means something else after the input is not a success', async () => {
+    const field = target('input', { entity: { attribute: 'data-row', value: '1' } });
+    for (const change of [input => input.setAttribute('data-row', '2'), input => input.after(input.cloneNode())]) {
+      const h = await setup('<input data-row="1">');
+      const input = document.querySelector('input'); input.oninput = () => change(input);
+      const r = await call('execute', { ...h, step: { op: 'fill', target: field, value: 'text' } });
+      equal([r.ok, r.error.code, r.dispatched], [false, 'target_changed', true]);
+      await call('cleanup', h);
+    }
+  });
+  await test('fill takes what the single command takes', async () => {
+    const h = await setup('<select><option value="a">First</option><option value="b">Second</option></select><input type="date"><span class="wrapper"><i></i><input id="inner"></span><div contenteditable="true">old</div>');
+    for (const [css, value, expected, read] of [
+      ['select', 'Second', 'b', () => document.querySelector('select').value],
+      ['[type=date]', '2026-01-31', '2026-01-31', () => document.querySelector('[type=date]').value],
+      ['.wrapper', 'inside', 'inside', () => document.querySelector('#inner').value],
+      ['[contenteditable]', 'new', 'new', () => document.querySelector('[contenteditable]').textContent]
+    ]) {
+      const r = await call('execute', { ...h, step: { op: 'fill', target: target(css), value } });
+      assert(r.ok, `${css}: ${JSON.stringify(r)}`); equal([css, r.data.value, read()], [css, expected, expected]);
+    }
+    await call('cleanup', h);
+  });
+  await test('text reaches an editor whose own field is hidden under its lines', async () => {
+    const h = await setup('<div class="monaco-editor" style="position:relative;width:300px;height:60px"><textarea class="inputarea" aria-label="Editor" style="position:absolute;margin:0;padding:0;width:1px;height:1px"></textarea><div style="position:absolute;inset:0;background:#fff">line</div></div>');
+    const r = await call('execute', { ...h, step: { op: 'type', target: { by: 'label', value: 'Editor' }, value: 'code' } });
+    assert(r.ok, JSON.stringify(r)); equal(document.querySelector('textarea').value, 'code');
+    await call('cleanup', h);
+  });
+  await test('a step whose time is up is not sent and can be sent later', async () => {
+    const h = await setup('<button>Save</button>');
+    let clicks = 0; document.querySelector('button').onclick = () => clicks++;
+    const step = { id: 'late', op: 'click', target: target('button') };
+    const late = await call('execute', { ...h, dispatchBeforeMs: Date.now() - 1, step });
+    equal([late.error.code, late.dispatched, clicks], ['condition_timeout', false, 0]);
+    const r = await call('execute', { ...h, dispatchBeforeMs: Date.now() + 60000, step });
+    assert(r.ok, JSON.stringify(r)); equal(clicks, 1);
+    await call('cleanup', h);
+  });
+  await test('nothing is typed once the time is up while the field takes the focus', async () => {
+    for (const [html, op, expected] of [
+      ['<input>', 'type', 'code'], ['<input>', 'fill', 'code'], ['<input>', 'press', ''], ['<select><option></option><option>code</option></select>', 'fill', 'code']
+    ]) {
+      const h = await setup(html);
+      const field = document.querySelector('#fixture > *'); const seen = [];
+      for (const type of ['keydown', 'beforeinput', 'input', 'change']) field.addEventListener(type, () => seen.push(type));
+      const step = { id: 'late', op, target: target('#fixture > *'), value: 'code', key: 'a' };
+      const dispatchBeforeMs = Date.now() + 200;
+      field.onfocus = () => { while (Date.now() < dispatchBeforeMs) { /* busy */ } };
+      const late = await call('execute', { ...h, dispatchBeforeMs, step });
+      equal([html, op, late.error?.code, late.dispatched, field.value, seen], [html, op, 'condition_timeout', false, '', []]);
+      const r = await call('execute', { ...h, dispatchBeforeMs: Date.now() + 60000, step });
+      assert(r.ok && seen.length, JSON.stringify(r)); equal([html, op, field.value], [html, op, expected]);
+      await call('cleanup', h);
+    }
+  });
+  await test('nothing is clicked once the time is up while the pointer arrives', async () => {
+    const h = await setup('<button>Save</button>');
+    const seen = [];
+    for (const type of ['mousemove', 'pointerdown', 'click']) document.querySelector('button').addEventListener(type, () => seen.push(type));
+    const step = { id: 'late', op: 'click', target: target('button') };
+    const late = await runtime({ cmd: 'execute', ...h, step, get dispatchBeforeMs() { return seen.length ? 0 : Infinity; } });
+    equal([late.error?.code, late.dispatched, seen], ['condition_timeout', false, ['mousemove']]);
+    const r = await call('execute', { ...h, dispatchBeforeMs: Date.now() + 60000, step });
+    assert(r.ok, JSON.stringify(r)); equal(seen.slice(1), ['mousemove', 'pointerdown', 'click']);
+    await call('cleanup', h);
+  });
+  await test('a long text stops with the time of the step and says how far it got', async () => {
+    const h = await setup('<div class="monaco-editor focused"><textarea></textarea></div>');
+    const field = document.querySelector('textarea');
+    const step = { id: 'long', op: 'type', target: target('textarea'), value: 'line\n'.repeat(20) };
+    const r = await runtime({ cmd: 'execute', ...h, step, get dispatchBeforeMs() { return field.value.length > 5 ? 0 : Infinity; } });
+    equal([r.error?.code, r.dispatched, field.value], ['execution_timeout', true, 'line\nline']);
+    assert(r.error.message.includes('9 of 100 characters'), r.error.message);
+    // It may not be sent a second time.
+    equal(await call('execute', { ...h, step }), r); equal(field.value, 'line\nline');
+    await call('cleanup', h);
+  });
+  await test('a step says when a success is not quite what was asked for', async () => {
+    const h = await setup('<form><input maxlength="3"><button type="button">Close</button></form>');
+    const form = document.querySelector('form'); form.onsubmit = () => false;
+    const button = document.querySelector('button'); button.onpointerdown = () => button.remove();
+    const short = await call('execute', { ...h, step: { op: 'fill', target: target('input'), value: 'abcdef' } });
+    equal([short.ok, short.data?.value], [true, 'abc']); assert(short.data.warning?.includes('3 of 6'), JSON.stringify(short.data));
+    const entered = await call('execute', { ...h, step: { op: 'press', target: target('input'), key: 'Enter' } });
+    equal([entered.data?.defaultPrevented, entered.data?.defaultAction], [false, 'submit']);
+    const closed = await call('execute', { ...h, step: { op: 'click', target: target('button') } });
+    equal(closed.ok, true); assert(closed.data.note?.includes('no click'), JSON.stringify(closed.data));
+    await call('cleanup', h);
+  });
+  await test('a step that the field refused can be tried again under its own ID', async () => {
+    const h = await setup('<select></select>');
+    const step = { id: 'choose', op: 'fill', target: target('select'), value: 'b' };
+    for (let n = 0; n < 2; n++) {
+      const r = await call('execute', { ...h, step });
+      equal([r.error.code, r.dispatched], ['invalid_arguments', false]);
+    }
+    document.querySelector('select').innerHTML = '<option>a</option><option>b</option>';
+    const r = await call('execute', { ...h, step });
+    assert(r.ok, JSON.stringify(r)); equal(document.querySelector('select').value, 'b');
     await call('cleanup', h);
   });
   await test('fresh current-state observation does not latch a vanished element', async () => {
@@ -182,6 +378,43 @@ async function browserTests(runtime) {
     };
     await call('execute', { ...h, step: { op: 'click', target: target('#fire') } });
     const r = await call('condition', h); equal(r.satisfied, false); equal(r.correlation, 'state_only');
+    await call('cleanup', h);
+  });
+  await test('what matches twice for a moment is not true yet, whatever the condition asks', async () => {
+    const toast = state => ({ kind: 'element', target: target('.toast'), state });
+    const two = '<p class="toast">Old</p><p class="toast">New</p>';
+    const h = await setup(two, toast('visible'));
+    const ask = async condition => { const r = await call('condition', { ...h, condition }); assert(r.ok, JSON.stringify(r)); return [r.satisfied, r.issue?.code]; };
+    for (const state of ['visible', 'hidden', 'detached']) equal(await ask(toast(state)), [false, 'ambiguous_target']);
+    const always = { kind: 'element', target: target('main'), state: 'attached' };
+    equal(await ask({ kind: 'all', conditions: [always, toast('visible')] }), [false, 'ambiguous_target']);
+    equal(await ask({ kind: 'any', conditions: [toast('visible'), always] }), [true, undefined]);
+    const { issue } = await call('condition', { ...h, condition: toast('visible') });
+    equal(issue, { code: 'ambiguous_target', stage: 'locating', message: 'Strict locator matched more than one element' });
+    document.querySelector('.toast').remove();
+    equal(await ask(toast('visible')), [true, undefined]);
+    await call('cleanup', h);
+  });
+  await test('a large page is searched as long as the step has time', async () => {
+    const h = await setup(`<main>${'<p><b>row</b></p>'.repeat(4000)}<button>Save</button></main>`);
+    const save = { by: 'role', value: 'button', name: 'Save' }, shown = { kind: 'element', target: { by: 'label', value: 'Missing' }, state: 'hidden' };
+    let r = await call('execute', { ...h, timeoutMs: 5000, step: { op: 'click', target: save } });
+    assert(r.ok, JSON.stringify(r));
+    r = await call('condition', { ...h, timeoutMs: 5000, condition: shown });
+    equal([r.ok, r.satisfied], [true, true]);
+    // Without time left nobody can tell, which is no reason to give up.
+    document.querySelector('main').insertAdjacentHTML('beforeend', '<button>Row</button>'.repeat(4000));
+    r = await call('execute', { ...h, timeoutMs: 1, step: { op: 'click', target: save } });
+    equal([r.error.code, r.dispatched, r.error.retryableBeforeDispatch], ['semantic_budget_exceeded', false, true]);
+    r = await call('condition', { ...h, timeoutMs: 1, condition: { ...shown, target: save } });
+    equal([r.ok, r.satisfied, r.issue.code], [true, false, 'semantic_budget_exceeded']);
+    await call('cleanup', h);
+  });
+  await test('a condition is checked when asked and not with every change of the page', async () => {
+    const h = await setup('<p></p>', { kind: 'element', target: target('#never'), state: 'visible' });
+    for (let n = 0; n < 200; n++) { document.querySelector('p').append('x'); if (n % 20 === 0) await new Promise(resolve => setTimeout(resolve, 15)); }
+    const r = await call('condition', h);
+    equal(r.observation.sampleCount, 2); assert(r.observation.mutationCount > 100, JSON.stringify(r.observation));
     await call('cleanup', h);
   });
   await test('conditions use current values, nullable attributes and any branch evidence', async () => {
@@ -287,9 +520,8 @@ async function browserTests(runtime) {
 }
 
 (async () => {
-  const runtime = await readFile(join(__dirname, '../../src/workflow/page.js'), 'utf8');
-  const semantic = await readFile(join(__dirname, '../../src/semantic/core.js'), 'utf8');
-  const html = await readFile(join(__dirname, 'fixture.html'));
+  const semantic = source('../semantic/core.js');
+  const html = readFileSync(join(__dirname, 'fixture.html'));
   const reactBundle = require('./react-fixture.cjs')(process.env.WORKFLOW_REACT_MODULES || join(__dirname, '../../..'));
   const server = createServer((req, res) => {
     if (req.url === '/react-fixture.js' && reactBundle) { res.setHeader('Content-Type', 'text/javascript'); res.end(reactBundle); }
@@ -298,11 +530,11 @@ async function browserTests(runtime) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   let browser;
   try {
-    browser = await chromium.launch({ headless: true });
+    browser = await playwright[engine].launch({ headless: true });
     const page = await browser.newPage();
     await page.goto(`http://127.0.0.1:${server.address().port}`);
-    const result = await page.evaluate(`(async () => { ${semantic}; return (${browserTests.toString()})(${runtime}); })()`);
-    console.log(JSON.stringify({ layer: 'browser', browser: browser.version(), ...result }, null, 2));
+    const result = await page.evaluate(`(async () => { ${semantic}; return (${browserTests.toString()})(${pageModule()}); })()`);
+    console.log(JSON.stringify({ layer: 'browser', engine, browser: browser.version(), ...result }, null, 2));
     if (result.failures) process.exitCode = 1;
   } finally {
     await browser?.close();

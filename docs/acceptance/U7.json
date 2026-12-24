@@ -1,0 +1,1605 @@
+[
+  {
+    "id": "UP-T099",
+    "phase": "U7",
+    "scenario": "端到端正常流程",
+    "assertion": "严格实例→capture→GUI workflow→query→native screenshot 完整运行。",
+    "requiredLayer": "原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "docs/inspection-design.md",
+        "docs/upgrade-migration.md",
+        "docs/benchmarks/inspection-upgrade.md"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Actual strict native identity -> capture -> GUI workflow -> query -> protected native screenshot succeeds, with matching runtime/window context and exactly one Rust save. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Actual strict native identity -> capture -> GUI workflow -> query -> protected native screenshot succeeds, with matching runtime/window context and exactly one Rust save.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Actual strict native identity -> capture -> GUI workflow -> query -> protected native screenshot succeeds, with matching runtime/window context and exactly one Rust save. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Actual strict native identity -> capture -> GUI workflow -> query -> protected native screenshot succeeds, with matching runtime/window context and exactly one Rust save. Remaining verification: Windows/Linux GUI integrated flow remains unrun; Windows durable journal is explicitly unsupported.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "macOS: Full actual native identity/capture/GUI workflow/query/image flow reached all assertions. Required Windows/Linux GUI verification has not run.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "examples/workflow-fixture/scripts/upgrade-native-test.mjs",
+        "examples/workflow-fixture/scripts/entry-points.mjs",
+        "examples/workflow-fixture/scripts/transport-benchmark.mjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/macos-upgrade-native.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Strict app identity, capture, GUI workflow, query, and native image complete; workflow/capture runtime/window context agree and native save delta is exactly1. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Full actual native identity/capture/GUI workflow/query/image flow reached all assertions.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Both Windows runs assert durable workflow returns persistence_unavailable before native save changes.",
+        "remainingAssertions": [
+          "Successful durable Windows workflow is intentionally unsupported; inspection changes must preserve the existing fail-closed boundary."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      },
+      "linux": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Strict app identity, capture, GUI workflow, query, and native image complete; workflow/capture runtime/window context agree and native save delta is exactly1. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "cargo test -p connector-cli -p connector-mcp-server -p connector-client --locked --quiet",
+      "cargo test -p tauri-plugin-connector picker_inspection_alias --locked --quiet",
+      "cargo test -p tauri-plugin-connector --lib --locked --quiet",
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked bridge::transport_tests::",
+      "node --test plugin/tests/runtime.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked identity::",
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "cargo test -p tauri-plugin-connector --lib screenshot:: -- --nocapture",
+      "node plugin/src/screenshot/geometry.test.cjs",
+      "cargo check -p tauri-plugin-connector --no-default-features --features native-screenshot",
+      "cargo check -p tauri-plugin-connector --target x86_64-pc-windows-msvc --no-default-features --features native-screenshot --target-dir /tmp/tauri-upgrade-windows-check",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Actual strict native identity -> capture -> GUI workflow -> query -> protected native screenshot succeeds, with matching runtime/window context and exactly one Rust save."
+    ],
+    "unverifiedAssertions": [
+      "macOS/Linux integrated flow passes; Windows durable workflow remains intentionally unsupported/fail-closed."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "crates/client/src/inspection.rs",
+      "crates/client/src/discovery.rs",
+      "crates/client/src/identity.rs",
+      "crates/cli/src/inspection.rs",
+      "crates/cli/src/identity_binding.rs",
+      "plugin/src/mcp_tools.rs",
+      "plugin/src/server.rs",
+      "plugin/src/runtime/manager.rs",
+      "plugin/src/runtime/installer.js",
+      "plugin/src/runtime/bootstrap.js",
+      "plugin/src/bridge.rs",
+      "plugin/src/identity.rs",
+      "plugin/src/health.rs",
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/src/screenshot/mod.rs",
+      "plugin/src/screenshot/geometry.rs",
+      "plugin/src/screenshot/geometry.js",
+      "plugin/src/screenshot/tests.rs",
+      "plugin/src/screenshot/macos.rs",
+      "plugin/src/screenshot/windows.rs",
+      "plugin/src/screenshot/linux.rs",
+      "docs/upgrade-evidence/adapters.md",
+      "docs/upgrade-evidence/adapters-core.log",
+      "docs/upgrade-evidence/adapters-host.log",
+      "docs/upgrade-evidence/adapters-plugin.log",
+      "docs/upgrade-evidence/runtime.md",
+      "docs/upgrade-evidence/runtime-rust-tests.txt",
+      "docs/upgrade-evidence/runtime-js-tests.txt",
+      "docs/upgrade-evidence/runtime-identity-tests.txt",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/screenshot.md",
+      "docs/upgrade-evidence/final-core-tests.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/macos-upgrade-native.json"
+    ],
+    "assertionSources": [
+      "examples/workflow-fixture/scripts/upgrade-native-test.mjs",
+      "examples/workflow-fixture/scripts/entry-points.mjs",
+      "examples/workflow-fixture/scripts/transport-benchmark.mjs"
+    ]
+  },
+  {
+    "id": "UP-T100",
+    "phase": "U7",
+    "scenario": "错误后诊断",
+    "assertion": "慢写/失回包后仍可读取合法证据，副作用计数不增加。",
+    "requiredLayer": "原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "docs/inspection-design.md",
+        "docs/upgrade-migration.md",
+        "docs/benchmarks/inspection-upgrade.md"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Actual native write followed by a lost result retains outcome_unknown, one independent save, stable captured diagnostics and resource quarantine. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Actual native write followed by a lost result retains outcome_unknown, one independent save, stable captured diagnostics and resource quarantine.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Actual native write followed by a lost result retains outcome_unknown, one independent save, stable captured diagnostics and resource quarantine. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Actual native write followed by a lost result retains outcome_unknown, one independent save, stable captured diagnostics and resource quarantine. Remaining verification: Runtime/transport error does not authorize replay.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "macOS: Native lost result retains one save, outcome_unknown and quarantine across diagnostics. Required Windows/Linux GUI verification has not run.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "examples/workflow-fixture/scripts/upgrade-native-test.mjs",
+        "examples/workflow-fixture/scripts/entry-points.mjs",
+        "examples/workflow-fixture/scripts/transport-benchmark.mjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/macos-upgrade-native.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "A real write then lost reply leaves outcome_unknown and one save; repeated capture query is unchanged; health says executionReplayed=false; subsequent execute_js is blocked resource_busy. No quarantine release or outcome relabeling occurs. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Native lost result retains one save, outcome_unknown and quarantine across diagnostics.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "A real write then lost reply leaves outcome_unknown and one save; repeated capture query is unchanged; health says executionReplayed=false; subsequent execute_js is blocked resource_busy. No quarantine release or outcome relabeling occurs. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "cargo test --locked -p tauri-plugin-connector workflow::",
+      "cargo test -p tauri-plugin-connector --lib --locked --quiet",
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked bridge::transport_tests::",
+      "node --test plugin/tests/runtime.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked identity::",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Actual native write followed by a lost result retains outcome_unknown, one independent save, stable captured diagnostics and resource quarantine."
+    ],
+    "unverifiedAssertions": [
+      "Runtime/transport error does not authorize replay."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "plugin/src/workflow/service.rs",
+      "plugin/src/workflow/service_tests.rs",
+      "plugin/src/workflow/resources.rs",
+      "plugin/src/workflow/journal.rs",
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/src/runtime/manager.rs",
+      "plugin/src/runtime/installer.js",
+      "plugin/src/runtime/bootstrap.js",
+      "plugin/src/bridge.rs",
+      "plugin/src/identity.rs",
+      "plugin/src/health.rs",
+      "docs/upgrade-evidence/baseline.json",
+      "docs/upgrade-evidence/platform-test-boundary.json",
+      "docs/upgrade-evidence/adapters-plugin.log",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/runtime.md",
+      "docs/upgrade-evidence/runtime-rust-tests.txt",
+      "docs/upgrade-evidence/runtime-js-tests.txt",
+      "docs/upgrade-evidence/runtime-identity-tests.txt",
+      "docs/upgrade-evidence/final-core-tests.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/macos-upgrade-native.json"
+    ],
+    "assertionSources": [
+      "examples/workflow-fixture/scripts/upgrade-native-test.mjs",
+      "examples/workflow-fixture/scripts/entry-points.mjs",
+      "examples/workflow-fixture/scripts/transport-benchmark.mjs"
+    ]
+  },
+  {
+    "id": "UP-T101",
+    "phase": "U7",
+    "scenario": "四入口一致",
+    "assertion": "CLI/WS/嵌入式 MCP/独立 MCP 对同对象结果及权限相同。",
+    "requiredLayer": "集成",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "docs/inspection-design.md",
+        "docs/upgrade-migration.md",
+        "docs/benchmarks/inspection-upgrade.md"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Running-app CLI/WS/embedded MCP/stdio MCP share picker ID/context/lifecycle; both MCPs return identical cached masked PNG bytes and selected partial metadata. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Running-app CLI/WS/embedded MCP/stdio MCP share picker ID/context/lifecycle; both MCPs return identical cached masked PNG bytes and selected partial metadata.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/macos-entry-points.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Running-app CLI/WS/embedded MCP/stdio MCP share picker ID/context/lifecycle; both MCPs return identical cached masked PNG bytes and selected partial metadata. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Running-app CLI/WS/embedded MCP/stdio MCP share picker ID/context/lifecycle; both MCPs return identical cached masked PNG bytes and selected partial metadata. Remaining verification: Cross-platform process entry points are build-checked but not GUI-executed. Entry-point verifier reused a previously OS-selected object and performed no synthetic/new user selection of its own.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/macos-entry-points.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "The specified acceptance layer is not native. Additional macOS observation is recorded separately and supports local integration only: Real four-entry same-object lifecycle/context and matching protected images.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "examples/workflow-fixture/scripts/upgrade-native-test.mjs",
+        "examples/workflow-fixture/scripts/entry-points.mjs",
+        "examples/workflow-fixture/scripts/transport-benchmark.mjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/macos-entry-points.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Seventh-run real CLI,WS,embedded MCP and stdio MCP share pickerId/context/revision,authority and retained state; cursor,JSON lifecycle,anonymous rejection and cached image assertions pass.",
+        "remainingAssertions": [],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Real four-entry same-object lifecycle/context and matching protected images.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Seventh-run real CLI,WS,embedded MCP and stdio MCP share pickerId/context/revision,authority and retained state; cursor,JSON lifecycle,anonymous rejection and cached image assertions pass.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Seventh-run real CLI,WS,embedded MCP and stdio MCP share pickerId/context/revision,authority and retained state; cursor,JSON lifecycle,anonymous rejection and cached image assertions pass.",
+        "remainingAssertions": [],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "cargo test -p connector-cli -p connector-mcp-server -p connector-client --locked --quiet",
+      "cargo test -p tauri-plugin-connector picker_inspection_alias --locked --quiet",
+      "cargo test -p tauri-plugin-connector --lib --locked --quiet",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Running-app CLI/WS/embedded MCP/stdio MCP share picker ID/context/lifecycle; both MCPs return identical cached masked PNG bytes and selected partial metadata."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "crates/client/src/inspection.rs",
+      "crates/client/src/discovery.rs",
+      "crates/client/src/identity.rs",
+      "crates/cli/src/inspection.rs",
+      "crates/cli/src/identity_binding.rs",
+      "plugin/src/mcp_tools.rs",
+      "plugin/src/server.rs",
+      "docs/upgrade-evidence/adapters.md",
+      "docs/upgrade-evidence/adapters-core.log",
+      "docs/upgrade-evidence/adapters-host.log",
+      "docs/upgrade-evidence/adapters-plugin.log",
+      "docs/upgrade-evidence/final-core-tests.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/macos-entry-points.json"
+    ],
+    "assertionSources": [
+      "examples/workflow-fixture/scripts/upgrade-native-test.mjs",
+      "examples/workflow-fixture/scripts/entry-points.mjs",
+      "examples/workflow-fixture/scripts/transport-benchmark.mjs"
+    ]
+  },
+  {
+    "id": "UP-T102",
+    "phase": "U7",
+    "scenario": "匿名与撤销",
+    "assertion": "所有新富 API 无 token 拒绝；撤销后不继续派发。",
+    "requiredLayer": "安全",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "docs/inspection-design.md",
+        "docs/upgrade-migration.md",
+        "docs/benchmarks/inspection-upgrade.md"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Anonymous protected APIs, actual native retained-object reads and generation/revoke race tests reject disclosure; capture and picker cleanup have revocation paths. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Anonymous protected APIs, actual native retained-object reads and generation/revoke race tests reject disclosure; capture and picker cleanup have revocation paths.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/macos-entry-points.json",
+        "docs/upgrade-evidence/macos-upgrade-native.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Anonymous protected APIs, actual native retained-object reads and generation/revoke race tests reject disclosure; capture and picker cleanup have revocation paths. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Anonymous protected APIs, actual native retained-object reads and generation/revoke race tests reject disclosure; capture and picker cleanup have revocation paths. Remaining verification: Native live token revocation at every install/image/callback boundary is not exhaustively exercised. Latest native suite verifies that legacy WS cannot silently discard requested native source or required masks; the request is rejected before legacy dispatch.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/macos-entry-points.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "The specified acceptance layer is not native. Additional macOS observation is recorded separately and supports local integration only: Anonymous native denials and shared authority pass; full native revoke timing remains.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/src/capture/service_tests.rs",
+        "plugin/src/workflow/service.rs",
+        "plugin/src/picker/tests.rs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/macos-entry-points.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Anonymous retained-picker reads through all applicable WS/MCP paths fail; same-token clients share authority. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "No native rotating distinct authorization generations with active overlay/image and final dispatch race."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Anonymous native denials and shared authority pass; full native revoke timing remains.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Seventh-run anonymous retained-picker reads reject through WS and both MCP transports while same-token cross-entry reads share authority.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": [
+          "Native token rotation/revocation across active overlay,image and callback boundaries remains unrun."
+        ]
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Anonymous retained-picker reads through all applicable WS/MCP paths fail; same-token clients share authority. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "No native rotating distinct authorization generations with active overlay/image and final dispatch race."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "cargo test -p connector-cli -p connector-mcp-server -p connector-client --locked --quiet",
+      "cargo test -p tauri-plugin-connector picker_inspection_alias --locked --quiet",
+      "cargo test -p tauri-plugin-connector --lib --locked --quiet",
+      "cargo test -p tauri-plugin-connector picker::tests --lib --no-default-features",
+      "node --test plugin/tests/picker.test.cjs",
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked bridge::transport_tests::",
+      "node --test plugin/tests/runtime.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked identity::",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Anonymous protected APIs, actual native retained-object reads and generation/revoke race tests reject disclosure; capture and picker cleanup have revocation paths.",
+      "Legacy direct-WS screenshot requests containing rich fields are rejected before legacy dispatch; the explicit inspection envelope is required.",
+      "Latest native suite verifies that legacy WS cannot silently discard requested native source or required masks; the request is rejected before legacy dispatch."
+    ],
+    "unverifiedAssertions": [
+      "Native live token revocation at every install/image/callback boundary is not exhaustively exercised."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "crates/client/src/inspection.rs",
+      "crates/client/src/discovery.rs",
+      "crates/client/src/identity.rs",
+      "crates/cli/src/inspection.rs",
+      "crates/cli/src/identity_binding.rs",
+      "plugin/src/mcp_tools.rs",
+      "plugin/src/server.rs",
+      "plugin/src/picker/mod.rs",
+      "plugin/src/picker/page.js",
+      "plugin/src/picker/tests.rs",
+      "plugin/tests/picker.test.cjs",
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/src/runtime/manager.rs",
+      "plugin/src/runtime/installer.js",
+      "plugin/src/runtime/bootstrap.js",
+      "plugin/src/bridge.rs",
+      "plugin/src/identity.rs",
+      "plugin/src/health.rs",
+      "docs/upgrade-evidence/adapters.md",
+      "docs/upgrade-evidence/adapters-core.log",
+      "docs/upgrade-evidence/adapters-host.log",
+      "docs/upgrade-evidence/adapters-plugin.log",
+      "docs/upgrade-evidence/picker.md",
+      "docs/upgrade-evidence/picker-rust-tests.log",
+      "docs/upgrade-evidence/picker-browser-tests.log",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/runtime.md",
+      "docs/upgrade-evidence/runtime-rust-tests.txt",
+      "docs/upgrade-evidence/runtime-js-tests.txt",
+      "docs/upgrade-evidence/runtime-identity-tests.txt",
+      "docs/upgrade-evidence/final-core-tests.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/macos-entry-points.json"
+    ],
+    "assertionSources": [
+      "plugin/src/capture/service_tests.rs",
+      "plugin/src/workflow/service.rs",
+      "plugin/src/picker/tests.rs"
+    ]
+  },
+  {
+    "id": "UP-T103",
+    "phase": "U7",
+    "scenario": "观察与 journal 分离",
+    "assertion": "淘汰 capture 环形缓冲不删除 runKey 历史或 quarantine。",
+    "requiredLayer": "服务",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "docs/inspection-design.md",
+        "docs/upgrade-migration.md",
+        "docs/benchmarks/inspection-upgrade.md"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Capture eviction/legacy clear preserve quarantine and shared budget; workflow journal regressions pass. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Capture eviction/legacy clear preserve quarantine and shared budget; workflow journal regressions pass.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Capture eviction/legacy clear preserve quarantine and shared budget; workflow journal regressions pass. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Capture eviction/legacy clear preserve quarantine and shared budget; workflow journal regressions pass. Remaining verification: Native end-to-end history/capture retention run missing.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 服务 assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/src/capture/store_tests.rs",
+        "plugin/src/capture/service_tests.rs",
+        "plugin/tests/capture.test.cjs",
+        "plugin/src/workflow/service_tests.rs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "cargo test --locked -p tauri-plugin-connector workflow::",
+      "cargo test -p tauri-plugin-connector --lib --locked --quiet",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Capture eviction/legacy clear preserve quarantine and shared budget; workflow journal regressions pass."
+    ],
+    "unverifiedAssertions": [
+      "Native end-to-end history/capture retention run missing."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/src/workflow/service.rs",
+      "plugin/src/workflow/service_tests.rs",
+      "plugin/src/workflow/resources.rs",
+      "plugin/src/workflow/journal.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/baseline.json",
+      "docs/upgrade-evidence/platform-test-boundary.json",
+      "docs/upgrade-evidence/adapters-plugin.log",
+      "docs/upgrade-evidence/final-core-tests.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/tests/capture.test.cjs",
+      "plugin/src/workflow/service_tests.rs"
+    ]
+  },
+  {
+    "id": "UP-T104",
+    "phase": "U7",
+    "scenario": "Unicode 分页",
+    "assertion": "证据与 preview 页不切坏 UTF-8，不省略真实缺口。",
+    "requiredLayer": "单元",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "docs/inspection-design.md",
+        "docs/upgrade-migration.md",
+        "docs/benchmarks/inspection-upgrade.md"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: UTF-8 preview/query budgets and workflow evidence byte-offset paging round-trip pass. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "UTF-8 preview/query budgets and workflow evidence byte-offset paging round-trip pass.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/macos-entry-points.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: UTF-8 preview/query budgets and workflow evidence byte-offset paging round-trip pass. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "UTF-8 preview/query budgets and workflow evidence byte-offset paging round-trip pass. Remaining verification: Combined CLI/MCP pagination with native-produced evidence unrun. Final targeted service/CLI/schema tests now preserve the opaque ipc_query cursor; earlier integer-cursor adapter behavior is superseded. Actual0.16.0 entry-point verification now round-trips opaque IPC cursor strings unchanged through WS, CLI, embedded MCP and stdio MCP. Unicode byte-boundary assertions remain covered by dedicated unit tests.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 单元 assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/src/capture/store_tests.rs",
+        "plugin/src/capture/service_tests.rs",
+        "plugin/tests/capture.test.cjs",
+        "plugin/src/workflow/service_tests.rs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Opaque cursor from one native invocation event round-trips through CLI and both MCP servers to the matching second event. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "This native fixture payload is not Unicode pagination; UTF-8 byte-boundary correctness is unit evidence."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Seventh-run opaque cursor crosses WS,CLI and both MCPs to the next matching native invocation event; Unicode byte-boundary correctness is separate unit evidence.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Opaque cursor from one native invocation event round-trips through CLI and both MCP servers to the matching second event. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "This native fixture payload is not Unicode pagination; UTF-8 byte-boundary correctness is unit evidence."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "cargo test --locked -p tauri-plugin-connector workflow::",
+      "cargo test -p tauri-plugin-connector --lib --locked --quiet",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "UTF-8 preview/query budgets and workflow evidence byte-offset paging round-trip pass.",
+      "Final targeted service/CLI/schema tests now preserve the opaque ipc_query cursor; earlier integer-cursor adapter behavior is superseded.",
+      "Actual0.16.0 entry-point verification now round-trips opaque IPC cursor strings unchanged through WS, CLI, embedded MCP and stdio MCP. Unicode byte-boundary assertions remain covered by dedicated unit tests."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/src/workflow/service.rs",
+      "plugin/src/workflow/service_tests.rs",
+      "plugin/src/workflow/resources.rs",
+      "plugin/src/workflow/journal.rs",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/baseline.json",
+      "docs/upgrade-evidence/platform-test-boundary.json",
+      "docs/upgrade-evidence/adapters-plugin.log",
+      "docs/upgrade-evidence/final-core-tests.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/tests/capture.test.cjs",
+      "plugin/src/workflow/service_tests.rs"
+    ]
+  },
+  {
+    "id": "UP-T105",
+    "phase": "U7",
+    "scenario": "冷/热基准",
+    "assertion": "记录相同验证条件下实际字节、延迟、输入计数和样本数。",
+    "requiredLayer": "基准",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "docs/inspection-design.md",
+        "docs/upgrade-migration.md",
+        "docs/benchmarks/inspection-upgrade.md"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/runtime.md",
+        "docs/upgrade-evidence/runtime-rust-tests.txt",
+        "docs/upgrade-evidence/runtime-js-tests.txt",
+        "docs/upgrade-evidence/runtime-identity-tests.txt"
+      ],
+      "note": "Native 2/10/20-step warm comparisons contain 30 samples/configuration; cold service samples contain one fresh-document sample/size, with actual bytes, latency and independent input/save counts."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/benchmarks/inspection-upgrade.json",
+        "docs/benchmarks/capture-benchmark.json",
+        "docs/upgrade-evidence/macos-screenshot-timings.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Actual macOS transport measurements retain180warm samples (30/configuration for2/10/20steps) and3separate cold service samples. Actual full GUI workflow capture off/on records30samples and one warmup per mode, with one input/task/Rust save per sample and zero reported drops. A real selected screenshot records monotonic capture/decode/mask/crop/encode/protected-memory timings. Limits: One window/one host; native Windows/Linux, multi-window performance, preview-policy overhead and process RSS were not measured. Queue metrics are sampled, not continuous high-water measurements. Disk save is not applicable under protected-memory-only policy. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Actual macOS transport measurements retain180warm samples (30/configuration for2/10/20steps) and3separate cold service samples. Actual full GUI workflow capture off/on records30samples and one warmup per mode, with one input/task/Rust save per sample and zero reported drops. A real selected screenshot records monotonic capture/decode/mask/crop/encode/protected-memory timings. Limits: One window/one host; native Windows/Linux, multi-window performance, preview-policy overhead and process RSS were not measured. Queue metrics are sampled, not continuous high-water measurements. Disk save is not applicable under protected-memory-only policy.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/benchmarks/inspection-upgrade.json",
+        "docs/benchmarks/capture-benchmark.json",
+        "docs/upgrade-evidence/macos-screenshot-timings.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "The specified acceptance layer is not native. Additional macOS observation is recorded separately and supports local integration only: Actual cold and30sample/config warm measurements include input and Rust-save checks.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "examples/workflow-fixture/scripts/upgrade-native-test.mjs",
+        "examples/workflow-fixture/scripts/entry-points.mjs",
+        "examples/workflow-fixture/scripts/transport-benchmark.mjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "passed",
+        "evidence": [
+          "docs/benchmarks/inspection-upgrade.json",
+          "docs/benchmarks/capture-benchmark.json",
+          "docs/upgrade-evidence/macos-screenshot-timings.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "180warm transport samples,3cold samples, and30GUI workflows per captureoff/on configuration retain actual bytes/latency/input/save counters and sample counts. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "One app/window; preview-policy overhead, process RSS and multi-window load are outside measured coverage."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Measured native WebView workload and actual screenshot-stage clocks; input uses the normal workflow synthetic GUI path, not OS input. No multi-window/RSS inference.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "180warm transport samples,3cold samples, and30GUI workflows per captureoff/on configuration retain actual bytes/latency/input/save counters and sample counts. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "One app/window; preview-policy overhead, process RSS and multi-window load are outside measured coverage."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked bridge::transport_tests::",
+      "node --test plugin/tests/runtime.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked identity::",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Actual macOS transport measurements retain180warm samples (30/configuration for2/10/20steps) and3separate cold service samples. Actual full GUI workflow capture off/on records30samples and one warmup per mode, with one input/task/Rust save per sample and zero reported drops. A real selected screenshot records monotonic capture/decode/mask/crop/encode/protected-memory timings."
+    ],
+    "unverifiedAssertions": [
+      "Native Windows/multi-window benchmarks,preview-policy overhead,process RSS and continuous queue high-water metrics are unmeasured."
+    ],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/runtime/manager.rs",
+      "plugin/src/runtime/installer.js",
+      "plugin/src/runtime/bootstrap.js",
+      "plugin/src/bridge.rs",
+      "plugin/src/identity.rs",
+      "plugin/src/health.rs",
+      "docs/upgrade-evidence/runtime.md",
+      "docs/upgrade-evidence/runtime-rust-tests.txt",
+      "docs/upgrade-evidence/runtime-js-tests.txt",
+      "docs/upgrade-evidence/runtime-identity-tests.txt",
+      "docs/upgrade-evidence/final-core-tests.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/benchmarks/inspection-upgrade.json",
+      "docs/benchmarks/inspection-upgrade.md"
+    ],
+    "assertionSources": [
+      "examples/workflow-fixture/scripts/upgrade-native-test.mjs",
+      "examples/workflow-fixture/scripts/entry-points.mjs",
+      "examples/workflow-fixture/scripts/transport-benchmark.mjs"
+    ]
+  },
+  {
+    "id": "UP-T106",
+    "phase": "U7",
+    "scenario": "能力矩阵真实",
+    "assertion": "unsupported/unverified 与平台实际证据一致。",
+    "requiredLayer": "文档合约",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "docs/inspection-design.md",
+        "docs/upgrade-migration.md",
+        "docs/benchmarks/inspection-upgrade.md"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Shared anonymous build-derived capabilities, platform feature tests and this evidence matrix distinguish implemented/type-checked/native/CI without reporting unavailable backends as ready. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Shared anonymous build-derived capabilities, platform feature tests and this evidence matrix distinguish implemented/type-checked/native/CI without reporting unavailable backends as ready.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Shared anonymous build-derived capabilities, platform feature tests and this evidence matrix distinguish implemented/type-checked/native/CI without reporting unavailable backends as ready. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Shared anonymous build-derived capabilities, platform feature tests and this evidence matrix distinguish implemented/type-checked/native/CI without reporting unavailable backends as ready. Remaining verification: No remote CI or unrun platform GUI result is asserted.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 文档合约 assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "scripts/upgrade-acceptance.mjs",
+        "docs/upgrade-acceptance.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The seventh-run docs/schema/render job passed for the preceding report. This final factual update is rendered/checked locally and awaits the exact-SHA docs-only commit gate.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "npm ci --ignore-scripts",
+      "npm run fixture:prepare",
+      "node --test scripts/upgrade-contracts.test.mjs",
+      "cargo test --locked -p tauri-plugin-connector workflow::",
+      "npm run acceptance:render",
+      "npm run acceptance:check",
+      "cargo test -p connector-cli -p connector-mcp-server -p connector-client --locked --quiet",
+      "cargo test -p tauri-plugin-connector --lib screenshot:: -- --nocapture",
+      "node plugin/src/screenshot/geometry.test.cjs",
+      "cargo check -p tauri-plugin-connector --no-default-features --features native-screenshot",
+      "cargo check -p tauri-plugin-connector --target x86_64-pc-windows-msvc --no-default-features --features native-screenshot --target-dir /tmp/tauri-upgrade-windows-check",
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked bridge::transport_tests::",
+      "node --test plugin/tests/runtime.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked identity::",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "All144rows retain independent dimensions,assertion descriptions,platform states and hashed hosted receipts. Current code d36aaf8 has30green CI jobs; earlier fifth/sixth failures are preserved as superseded history."
+    ],
+    "unverifiedAssertions": [
+      "The final docs-only receipt/report commit requires its own exact-SHA hosted gate; native fault gaps remain explicit."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      ".github/workflows/ci.yml",
+      "package.json",
+      "package-lock.json",
+      "scripts/upgrade-contracts.test.mjs",
+      "scripts/upgrade-acceptance.mjs",
+      "docs/inspection-design.md",
+      "docs/webview-select-element.md",
+      "docs/upgrade-migration.md",
+      "skill/SKILL.md",
+      "skill/references/mcp-tools.md",
+      "plugin/src/screenshot/mod.rs",
+      "plugin/src/screenshot/geometry.rs",
+      "plugin/src/screenshot/geometry.js",
+      "plugin/src/screenshot/tests.rs",
+      "plugin/src/screenshot/macos.rs",
+      "plugin/src/screenshot/windows.rs",
+      "plugin/src/screenshot/linux.rs",
+      "plugin/src/runtime/manager.rs",
+      "plugin/src/runtime/installer.js",
+      "plugin/src/runtime/bootstrap.js",
+      "plugin/src/bridge.rs",
+      "plugin/src/identity.rs",
+      "plugin/src/health.rs",
+      "docs/upgrade-evidence/baseline.json",
+      "docs/upgrade-evidence/u0-contracts.json",
+      "docs/upgrade-evidence/platform-test-boundary.json",
+      "docs/upgrade-evidence/acceptance-mapping.json",
+      "docs/upgrade-evidence/adapters.md",
+      "docs/upgrade-evidence/screenshot.md",
+      "docs/upgrade-evidence/runtime.md",
+      "docs/upgrade-evidence/runtime-rust-tests.txt",
+      "docs/upgrade-evidence/runtime-js-tests.txt",
+      "docs/upgrade-evidence/runtime-identity-tests.txt",
+      "docs/upgrade-evidence/final-core-tests.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "scripts/upgrade-acceptance.mjs",
+      "docs/upgrade-acceptance.json"
+    ]
+  },
+  {
+    "id": "UP-T107",
+    "phase": "U7",
+    "scenario": "安全停止与清理",
+    "assertion": "退出、token 撤销和 cancel 后没有泄露文件/无限任务。",
+    "requiredLayer": "故障",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "docs/inspection-design.md",
+        "docs/upgrade-migration.md",
+        "docs/benchmarks/inspection-upgrade.md"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Monotonic capture active/retained expiry, page lease watchdog, synchronous-setup screenshot reaping, revocation/callback release and 100 browser cleanup cycles pass. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Monotonic capture active/retained expiry, page lease watchdog, synchronous-setup screenshot reaping, revocation/callback release and 100 browser cleanup cycles pass.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/macos-picker-stress-blocked.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Monotonic capture active/retained expiry, page lease watchdog, synchronous-setup screenshot reaping, revocation/callback release and 100 browser cleanup cycles pass. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Monotonic capture active/retained expiry, page lease watchdog, synchronous-setup screenshot reaping, revocation/callback release and 100 browser cleanup cycles pass. Remaining verification: Native 100-cycle stress is not completed; native app-exit/revoke/late-callback fault matrix remains partial.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/macos-picker-stress-blocked.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "The specified acceptance layer is not native. Additional macOS observation is recorded separately and supports local integration only: Native normal cleanup passes;100-cycle and shutdown/revocation fault cases remain.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/src/capture/store_tests.rs",
+        "plugin/src/capture/service_tests.rs",
+        "plugin/tests/capture.test.cjs",
+        "plugin/src/workflow/service_tests.rs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/macos-picker-stress-blocked.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "100 native start/cancel cycles preserve DOM/guard baseline, lease release, zero bridge pending, one installation and zero final activeObservers; native expiry restores baseline without client cancellation. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "The full multi-module exit/revocation/late-callback resource matrix is unrun."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Native normal cleanup passes;100-cycle and shutdown/revocation fault cases remain.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Seventh-run successful selection and explicit Escape reach cleanup confirmed.",
+        "remainingAssertions": [
+          "No Windows100cycles, natural expiry, DOM/guard/pending baseline or native late callback cleanup."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "100 native start/cancel cycles preserve DOM/guard baseline, lease release, zero bridge pending, one installation and zero final activeObservers; native expiry restores baseline without client cancellation. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "The full multi-module exit/revocation/late-callback resource matrix is unrun."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "cargo test -p tauri-plugin-connector picker::tests --lib --no-default-features",
+      "node --test plugin/tests/picker.test.cjs",
+      "node --test plugin/tests/capture.test.cjs plugin/tests/monitor.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib capture:: --no-default-features",
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked bridge::transport_tests::",
+      "node --test plugin/tests/runtime.test.cjs",
+      "cargo test -p tauri-plugin-connector --lib --no-default-features --locked identity::",
+      "cargo test -p tauri-plugin-connector --lib screenshot:: -- --nocapture",
+      "node plugin/src/screenshot/geometry.test.cjs",
+      "cargo check -p tauri-plugin-connector --no-default-features --features native-screenshot",
+      "cargo check -p tauri-plugin-connector --target x86_64-pc-windows-msvc --no-default-features --features native-screenshot --target-dir /tmp/tauri-upgrade-windows-check",
+      "cargo test --locked -p tauri-plugin-connector workflow::",
+      "cargo test -p tauri-plugin-connector --lib --locked --quiet",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Monotonic capture active/retained expiry, page lease watchdog, synchronous-setup screenshot reaping, revocation/callback release and 100 browser cleanup cycles pass.",
+      "New hosted native evidence supersedes the earlier locked-desktop100cycle attempt: macOS and Linux each completed100start/cancel cycles, zero final activeObservers, invariant runtime installation, zero bridge waiters and separate natural5s expiry cleanup.",
+      "Fifth Linux completes100native start/cancel cycles and5s natural expiry with resource baselines; fourth macOS completes the same sequence. Fifth macOS stress step is skipped after selection failure."
+    ],
+    "unverifiedAssertions": [
+      "macOS/Linux100cycles/expiry pass; native exit/revoke/late-callback matrix and Windows stress remain unrun."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/picker/mod.rs",
+      "plugin/src/picker/page.js",
+      "plugin/src/picker/tests.rs",
+      "plugin/tests/picker.test.cjs",
+      "plugin/src/capture/mod.rs",
+      "plugin/src/capture/page.js",
+      "plugin/src/capture/store.rs",
+      "plugin/src/capture/redact.rs",
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/src/runtime/manager.rs",
+      "plugin/src/runtime/installer.js",
+      "plugin/src/runtime/bootstrap.js",
+      "plugin/src/bridge.rs",
+      "plugin/src/identity.rs",
+      "plugin/src/health.rs",
+      "plugin/src/screenshot/mod.rs",
+      "plugin/src/screenshot/geometry.rs",
+      "plugin/src/screenshot/geometry.js",
+      "plugin/src/screenshot/tests.rs",
+      "plugin/src/screenshot/macos.rs",
+      "plugin/src/screenshot/windows.rs",
+      "plugin/src/screenshot/linux.rs",
+      "plugin/src/workflow/service.rs",
+      "plugin/src/workflow/service_tests.rs",
+      "plugin/src/workflow/resources.rs",
+      "plugin/src/workflow/journal.rs",
+      "docs/upgrade-evidence/picker.md",
+      "docs/upgrade-evidence/picker-rust-tests.log",
+      "docs/upgrade-evidence/picker-browser-tests.log",
+      "docs/upgrade-evidence/capture.md",
+      "docs/upgrade-evidence/capture-js-tests.log",
+      "docs/upgrade-evidence/capture-rust-tests.log",
+      "docs/upgrade-evidence/capture-immutable-invoke-adr.md",
+      "docs/upgrade-evidence/runtime.md",
+      "docs/upgrade-evidence/runtime-rust-tests.txt",
+      "docs/upgrade-evidence/runtime-js-tests.txt",
+      "docs/upgrade-evidence/runtime-identity-tests.txt",
+      "docs/upgrade-evidence/screenshot.md",
+      "docs/upgrade-evidence/baseline.json",
+      "docs/upgrade-evidence/platform-test-boundary.json",
+      "docs/upgrade-evidence/adapters-plugin.log",
+      "docs/upgrade-evidence/final-core-tests.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/macos-picker-stress-blocked.json"
+    ],
+    "assertionSources": [
+      "plugin/src/capture/store_tests.rs",
+      "plugin/src/capture/service_tests.rs",
+      "plugin/tests/capture.test.cjs",
+      "plugin/src/workflow/service_tests.rs"
+    ]
+  },
+  {
+    "id": "UP-T108",
+    "phase": "U7",
+    "scenario": "文档示例可执行",
+    "assertion": "所有 JSON 通过 schema；示例 CLI 对隔离 fixture 可执行。",
+    "requiredLayer": "自动示例验证",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "docs/inspection-design.md",
+        "docs/upgrade-migration.md",
+        "docs/benchmarks/inspection-upgrade.md"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Four shipped picker JSON examples execute against the real native app; CLI lifecycle/help and both MCP schemas/skills remain checked. Workflow fixture JSON also executes. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Four shipped picker JSON examples execute against the real native app; CLI lifecycle/help and both MCP schemas/skills remain checked. Workflow fixture JSON also executes.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/macos-entry-points.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Four shipped picker JSON examples execute against the real native app; CLI lifecycle/help and both MCP schemas/skills remain checked. Workflow fixture JSON also executes. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Four shipped picker JSON examples execute against the real native app; CLI lifecycle/help and both MCP schemas/skills remain checked. Workflow fixture JSON also executes. Remaining verification: Every other README/skills command example has not been live-executed; remaining families need expanded example coverage. Final targeted service/CLI/schema tests now preserve the opaque ipc_query cursor; earlier integer-cursor adapter behavior is superseded. Actual0.16.0 entry-point verification now round-trips opaque IPC cursor strings unchanged through WS, CLI, embedded MCP and stdio MCP. Unicode byte-boundary assertions remain covered by dedicated unit tests.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/macos-entry-points.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "The specified acceptance layer is not native. Additional macOS observation is recorded separately and supports local integration only: Four shipped picker examples execute against native app; other families separately scoped.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "crates/client/tests/inspection_contract.rs",
+        "examples/workflow-fixture/scripts/entry-points.mjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "passed",
+        "evidence": [
+          "docs/upgrade-evidence/macos-entry-points.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "All4shipped picker JSON examples run using fresh keys/returned handles; actual CLI lifecycle and workflow example execute. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "All remaining README/skill command families are not live-executed."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Four shipped picker examples execute against native app; other families separately scoped.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Seventh-run all4shipped picker JSON examples execute with fresh keys and returned handles; remaining README/skills command families lack live execution.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "All4shipped picker JSON examples run using fresh keys/returned handles; actual CLI lifecycle and workflow example execute. These assertions are reached again in seventh CI at d36aaf8.",
+        "remainingAssertions": [
+          "All remaining README/skill command families are not live-executed."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "cargo test -p connector-cli -p connector-mcp-server -p connector-client --locked --quiet",
+      "cargo test -p tauri-plugin-connector picker_inspection_alias --locked --quiet",
+      "cargo test -p tauri-plugin-connector --lib --locked --quiet",
+      "npm run acceptance:render",
+      "npm run acceptance:check",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Four shipped picker JSON examples execute against the real native app; CLI lifecycle/help and both MCP schemas/skills remain checked. Workflow fixture JSON also executes.",
+      "Final targeted service/CLI/schema tests now preserve the opaque ipc_query cursor; earlier integer-cursor adapter behavior is superseded.",
+      "Actual0.16.0 entry-point verification now round-trips opaque IPC cursor strings unchanged through WS, CLI, embedded MCP and stdio MCP. Unicode byte-boundary assertions remain covered by dedicated unit tests."
+    ],
+    "unverifiedAssertions": [
+      "Every other README/skills command example has not been live-executed; remaining families need expanded example coverage."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "crates/client/src/inspection.rs",
+      "crates/client/src/discovery.rs",
+      "crates/client/src/identity.rs",
+      "crates/cli/src/inspection.rs",
+      "crates/cli/src/identity_binding.rs",
+      "plugin/src/mcp_tools.rs",
+      "plugin/src/server.rs",
+      "scripts/upgrade-acceptance.mjs",
+      "docs/inspection-design.md",
+      "docs/webview-select-element.md",
+      "docs/upgrade-migration.md",
+      "skill/SKILL.md",
+      "skill/references/mcp-tools.md",
+      "docs/upgrade-evidence/adapters.md",
+      "docs/upgrade-evidence/adapters-core.log",
+      "docs/upgrade-evidence/adapters-host.log",
+      "docs/upgrade-evidence/adapters-plugin.log",
+      "docs/upgrade-evidence/acceptance-mapping.json",
+      "docs/upgrade-evidence/final-core-tests.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/macos-entry-points.json"
+    ],
+    "assertionSources": [
+      "crates/client/tests/inspection_contract.rs",
+      "examples/workflow-fixture/scripts/entry-points.mjs"
+    ]
+  }
+]

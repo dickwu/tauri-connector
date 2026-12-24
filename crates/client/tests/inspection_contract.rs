@@ -1,4 +1,7 @@
-use connector_client::inspection::{picker_exit_code, picker_mcp_content, PickerRequest};
+use connector_client::inspection::{
+    image_mcp_content, lift_images, picker_exit_code, picker_mcp_content, picker_schema,
+    PickerRequest, MCP_IMAGE_MAX_BYTES,
+};
 use serde_json::json;
 
 #[test]
@@ -95,6 +98,158 @@ fn picker_mcp_preserves_metadata_and_only_redacted_images() {
     );
 }
 
+#[test]
+fn images_become_blocks_wherever_a_result_carries_them() {
+    let shot = json!({"base64":"YWJj","mimeType":"image/png","path":"a.png"});
+    let block = json!({"type":"image","data":"YWJj","mimeType":"image/png"});
+    for mut result in [
+        shot.clone(),
+        json!({"screenshot":shot}),
+        json!({"artifact":shot}),
+    ] {
+        assert_eq!(lift_images(&mut result), std::slice::from_ref(&block));
+        assert!(!result.to_string().contains("YWJj"), "{result}");
+        assert!(result.to_string().contains("a.png"), "{result}");
+    }
+    let mut both = json!({"base64":"ZGVm","mimeType":"image/webp","screenshot":shot});
+    assert_eq!(
+        lift_images(&mut both),
+        [
+            json!({"type":"image","data":"ZGVm","mimeType":"image/webp"}),
+            block
+        ]
+    );
+    for mut other in [
+        json!("text"),
+        json!([shot]),
+        json!({"base64":"YWJj"}),
+        json!({"base64":"YWJj","mimeType":"application/octet-stream"}),
+        json!({"mimeType":"image/png"}),
+    ] {
+        let before = other.clone();
+        assert!(lift_images(&mut other).is_empty());
+        assert_eq!(other, before);
+    }
+}
+
+#[test]
+fn an_omitted_image_names_its_one_reason() {
+    let fits = "A".repeat(MCP_IMAGE_MAX_BYTES as usize / 3 * 4);
+    let large = format!("{fits}AAAA");
+    let report = |data: &str, redaction: &str| json!({"base64":data,"mimeType":"image/png","redaction":{"status":redaction}});
+    for (report, protected, reason) in [
+        (report(&fits, "applied"), true, None),
+        (report(&large, "applied"), true, Some("image_too_large")),
+        (
+            report(&fits, "unavailable"),
+            true,
+            Some("redaction_not_verified"),
+        ),
+        (
+            report(&large, "unavailable"),
+            true,
+            Some("redaction_not_verified"),
+        ),
+        (
+            json!({"base64":fits,"mimeType":"image/png"}),
+            true,
+            Some("redaction_not_verified"),
+        ),
+        (json!({"base64":fits,"mimeType":"image/png"}), false, None),
+        (
+            json!({"base64":fits,"mimeType":"image/png","redaction":"applied"}),
+            true,
+            None,
+        ),
+        (
+            json!({"base64":"YQ==","mimeType":"image/gif"}),
+            false,
+            Some("unsupported_image_type"),
+        ),
+    ] {
+        let result = image_mcp_content(report.clone(), protected);
+        assert_eq!(
+            result["content"].as_array().unwrap().len(),
+            1 + usize::from(reason.is_none())
+        );
+        let metadata = &result["structuredContent"];
+        assert_eq!(metadata["imageOmissionReason"], json!(reason));
+        assert!(metadata.get("base64").is_none());
+    }
+    for (redaction, reason) in [
+        ("applied", "image_too_large"),
+        ("unavailable", "redaction_not_verified"),
+    ] {
+        let mut result = json!({"screenshot":report(&large, redaction)});
+        assert!(lift_images(&mut result).is_empty());
+        assert_eq!(result["screenshot"]["imageOmissionReason"], reason);
+        assert!(result["screenshot"].get("base64").is_none());
+    }
+    let picked = |image: serde_json::Value, redaction: &str| {
+        let report = json!({"status":"selected","screenshot":{"status":"captured","image":image,"redaction":{"status":redaction}}});
+        picker_mcp_content(report, true)["structuredContent"]["screenshot"]["imageOmissionReason"]
+            .clone()
+    };
+    let image = |data: &str| json!({"base64":data,"mimeType":"image/png"});
+    assert_eq!(picked(image(&fits), "applied"), json!(null));
+    assert_eq!(picked(image(&large), "applied"), "image_too_large");
+    assert_eq!(
+        picked(image(&fits), "unavailable"),
+        "redaction_not_verified"
+    );
+    assert_eq!(picked(json!({"widthPx":1}), "applied"), "image_unavailable");
+}
+
+#[test]
+fn picker_keeps_the_reason_the_app_gave_for_leaving_an_image_out() {
+    let report = json!({"status":"selected","screenshot":{"status":"captured","redaction":{"status":"applied"},"imageOmissionReason":"output_budget"}});
+    assert_eq!(
+        picker_mcp_content(report, true)["structuredContent"]["screenshot"]["imageOmissionReason"],
+        "output_budget"
+    );
+}
+
+#[test]
+fn picker_schema_is_flat_and_describes_what_each_action_accepts() {
+    let schema = picker_schema();
+    assert_eq!(schema["type"], "object");
+    for keyword in ["oneOf", "anyOf", "allOf", "not", "if"] {
+        assert!(schema.get(keyword).is_none(), "root {keyword}");
+    }
+    let properties = schema["properties"].as_object().unwrap();
+    let accepted = |action: &str, field: &str| {
+        let mut request = json!({"action":action,"pickerId":"p"});
+        if action == "start" {
+            request.as_object_mut().unwrap().remove("pickerId");
+        }
+        request[field] = match properties[field]["type"].as_str().unwrap() {
+            "integer" => json!(5000),
+            "boolean" => json!(true),
+            _ => json!("auto"),
+        };
+        PickerRequest::parse(&request).is_ok()
+    };
+    for (field, property) in properties {
+        if ["action", "pickerId", "authToken"].contains(&field.as_str()) {
+            continue;
+        }
+        let text = property["description"].as_str().unwrap();
+        let actions = ["start", "get", "cancel"].map(|action| accepted(action, field));
+        let expected = if text.starts_with("start and get") {
+            [true, true, false]
+        } else {
+            assert!(text.starts_with("start only"), "{field}: {text}");
+            [true, false, false]
+        };
+        assert_eq!(actions, expected, "{field}");
+    }
+    assert!(!accepted("start", "pickerId"));
+    assert_eq!(
+        properties["action"]["enum"],
+        json!(["start", "get", "cancel"])
+    );
+}
+
 #[tokio::test]
 async fn unsupported_plugin_never_receives_picker_or_execute_js() {
     use futures_util::{SinkExt, StreamExt};
@@ -140,12 +295,12 @@ async fn matching_handshake_forwards_exact_inspection_and_rejects_instance_switc
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        // The connection is verified once; later calls go straight through.
         for expected in [
             "bridge_status",
             "app_identity",
             "webview_select_element",
-            "bridge_status",
-            "app_identity",
+            "webview_select_element",
         ] {
             let request = ws.next().await.unwrap().unwrap();
             let request: serde_json::Value =
@@ -161,7 +316,11 @@ async fn matching_handshake_forwards_exact_inspection_and_rejects_instance_switc
                     json!({"appInstanceId":"a","appId":"fixture","pid":1,"startedAt":1,"inspectionProtocolVersion":1})
                 }
                 _ => {
-                    assert_eq!(request["args"]["requestKey"], "key");
+                    if request["args"]["action"] == "start" {
+                        assert_eq!(request["args"]["requestKey"], "key");
+                    } else {
+                        assert_eq!(request["args"]["pickerId"], "a:picker:p");
+                    }
                     json!({"pickerId":"a:picker:p","status":"awaiting_selection"})
                 }
             };
@@ -192,13 +351,14 @@ async fn matching_handshake_forwards_exact_inspection_and_rejects_instance_switc
         .await
         .unwrap_err()
         .contains("app_identity_mismatch"));
-    assert!(client
+    let result = client
         .inspect(
             "webview_select_element",
-            &json!({"action":"get","pickerId":"a:picker:p","authToken":"fixture"})
+            &json!({"action":"get","pickerId":"a:picker:p","authToken":"fixture"}),
         )
         .await
-        .is_err());
+        .unwrap();
+    assert_eq!(result["status"], "awaiting_selection");
     server.await.unwrap();
 }
 

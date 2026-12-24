@@ -10,13 +10,21 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Means nothing for a release build. But rust-cache puts every CARGO_* variable
+  # into the names of its caches, and those of CI's builds should be found here.
+  CARGO_PROFILE_DEV_DEBUG: '0'
 
 jobs:
   verify-ci:
     name: Require successful CI for the release commit
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: Check that the tag names the version of every crate
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: node scripts/check-release-version.mjs "$TAG_NAME"
       - name: Check the exact commit before building publishable assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -32,6 +40,7 @@ jobs:
     name: Build ${{ matrix.target }}
     needs: verify-ci
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -106,6 +115,7 @@ jobs:
     name: Create Release
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -135,6 +145,7 @@ jobs:
     name: Update Homebrew Formula
     needs: release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Wait for release assets
         run: sleep 10

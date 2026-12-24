@@ -3,11 +3,25 @@
   const guard = window.__CONNECTOR_INPUT_GUARD__;
   const semantics = () => window.__CONNECTOR_SEMANTIC__;
   let current = null;
+  // Pickers cancelled before their start got here. It must not open them any more.
+  const abandoned = new Set();
   const fail = code => ({ error: { code }, businessActionDispatched: false });
-  const rect = element => {
-    const r = element.getBoundingClientRect();
-    return { x: r.x, y: r.y, width: r.width, height: r.height };
-  };
+  const plain = r => ({ x: r.x, y: r.y, width: r.width, height: r.height });
+  const rect = element => plain(element.getBoundingClientRect());
+  // What its containers leave to see of an element they cut off; null if that is
+  // all of it, or if no frame tells. The edge of the window does not count: the
+  // page can draw what is beyond it.
+  const visiblePart = element => new Promise(resolve => {
+    const differ = (a, b) => ['left', 'top', 'right', 'bottom'].some(side => Math.abs(a[side] - b[side]) > 1);
+    const answer = part => { clearTimeout(timer); observer.disconnect(); resolve(part); };
+    const observer = new IntersectionObserver(([{ boundingClientRect: whole, intersectionRect: part }]) => {
+      // WebKit looks for SVG text at the corner of its drawing.
+      const known = part.width > 0 && part.height > 0 && !differ(whole, element.getBoundingClientRect());
+      answer(known && differ(whole, part) ? plain(part) : null);
+    }, { rootMargin: '1000000px' });
+    const timer = setTimeout(answer, 1000, null);
+    observer.observe(element);
+  });
   const bounded = text => {
     let out = '';
     for (const c of String(text || '')) { if (new TextEncoder().encode(out + c).length > 256) break; out += c; }
@@ -38,12 +52,31 @@
   const isCurrent = p => current === p && !p.disposed;
   const snapshot = p => ({
     pickerId: p.id, nonce: p.nonce, sequence: p.sequence, context: p.context,
-    status: p.status, selection: p.selection, cleanup: { status: p.cleanup },
+    status: p.status, selection: p.selection,
+    cleanup: { status: p.cleanup, heldInputs: guard.state().heldInputs },
     error: p.error, businessActionDispatched: false,
     limitations: ['No isolation guarantee against earlier page-global listeners',
       'Light DOM only; iframe, shadow host and canvas internals are not selected',
       'Selection does not authorize workflow spec mutation']
   });
+  const bump = p => { p.sequence++; for (const done of [...p.waiting]) done(); };
+  // The host names the last sequence it saw and how long it listens, so one
+  // question covers a whole wait instead of a poll every few milliseconds.
+  function answer(p, args) {
+    const waitMs = Math.min(15000, Number(args.waitMs) || 0);
+    if (waitMs <= 0 || p.sequence > args.after) return snapshot(p);
+    return new Promise(resolve => {
+      const done = () => { clearTimeout(timer); p.waiting.delete(done); resolve(snapshot(p)); };
+      const timer = setTimeout(done, waitMs);
+      p.waiting.add(done);
+    });
+  }
+  // The guard gave up on input that stayed down and let it through again. The
+  // cleanup is complete as soon as that input is up.
+  function settle(p) {
+    const state = guard.state();
+    if (p.cleanup === 'unconfirmed' && !state.active && !state.draining && !state.heldInputs) { p.cleanup = 'confirmed'; bump(p); }
+  }
   const validTarget = (element, fingerprint) => fingerprint !== null && element?.isConnected && identity(element) === fingerprint;
   const hide = p => { if (p.root) p.root.style.visibility = 'hidden'; };
   function releaseSelected(p) {
@@ -81,18 +114,19 @@
       p.redraw = null; p.unsubscribe = null;
       p.hover = null; p.pointer = null;
       p.cleanup = drained?.confirmed === false ? 'unconfirmed' : 'confirmed';
-      p.sequence++;
       // A selected node is retained only for the bounded host screenshot phase.
       if (reason !== 'selected') releaseSelected(p);
+      bump(p);
     })();
     return p.teardown;
   }
   function finish(p, status, selection) {
     if (!isCurrent(p) || p.status !== 'awaiting_selection') return;
-    p.status = status; p.sequence++;
+    p.status = status;
     if (selection) p.selection = selection;
     if (status === 'selected') retainSelectedUntilDeadline(p);
     void teardown(p, status);
+    bump(p);
   }
   function hit(p, x, y) {
     if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return null;
@@ -145,17 +179,15 @@
     const element = candidate.element;
     const core = semantics();
     let candidates = [];
-    if (!core.isSensitive?.(element)) {
-      try {
-        candidates = core.locatorCandidates(element).slice(0,5).map(item => ({
-          ...item, target: item.target || item.locator,
-          validatedInPageEpoch: p.context.pageEpoch, validity:'observed_context_only',
-          semanticVersion: core.version, validatedAtMs: Date.now()
-        })).filter(item => item.verified && item.matchCount === 1);
-      } catch (_) { /* Lack of a safe candidate never fabricates a match. */ }
-    }
+    try {
+      candidates = core.locatorCandidates(element).slice(0,5).map(item => ({
+        ...item, target: item.target || item.locator,
+        validatedInPageEpoch: p.context.pageEpoch, validity:'observed_context_only',
+        semanticVersion: core.version, validatedAtMs: Date.now()
+      })).filter(item => item.verified && item.matchCount === 1);
+    } catch (_) { /* Lack of a safe candidate never fabricates a match. */ }
     const selection = {
-      selectionId: crypto.randomUUID(), capturedAtMs: Date.now(), context: p.context,
+      selectionId: window.__CONNECTOR_BOOTSTRAP__.uniqueId(), capturedAtMs: Date.now(), context: p.context,
       semanticVersion: core.version, ...describeTarget(element), locatorCandidates: candidates,
       warnings: candidates.length ? [] : ['No safe unique locator candidate; do not reuse as a workflow target']
     };
@@ -202,11 +234,19 @@
   }
   function start(args) {
     if (current && current.id === args.pickerId && current.nonce === args.nonce) return snapshot(current);
-    if (current && (current.status === 'awaiting_selection' || current.cleanup === 'pending')) return fail('resource_busy');
-    if (!guard || !semantics() || !window.__CONNECTOR_BOOTSTRAP__ || !guard.state().early) return {...fail('input_isolation_unavailable'),cleanup:{status:'confirmed'},pickerId:args.pickerId,nonce:args.nonce,context:args.context,sequence:1};
+    // Nothing of this picker is in the page, so there is nothing to clean up.
+    const refuse = code => ({...fail(code),cleanup:{status:'confirmed'},pickerId:args.pickerId,nonce:args.nonce,context:args.context,sequence:1});
+    if (abandoned.has(args.pickerId)) return refuse('cancelled');
+    if (!guard || !semantics() || !window.__CONNECTOR_BOOTSTRAP__ || !guard.state().early) return refuse('input_isolation_unavailable');
+    if (current?.cleanup === 'pending') {
+      // The host admits one picker per window, so it has given this one up.
+      const previous = current;
+      finish(previous,'cancelled');
+      return previous.teardown.then(() => start(args));
+    }
     if (current) { releaseSelected(current); current.disposed = true; }
     const timeout = Math.min(120000, Math.max(0, Number(args.timeoutMs) || 0));
-    const p = {id:args.pickerId,nonce:args.nonce,context:args.context,sequence:1,status:'awaiting_selection',cleanup:'pending',selection:null,deadline:performance.now()+timeout,referenceWatchdog:null,referenceUnsubscribe:null};
+    const p = {id:args.pickerId,nonce:args.nonce,context:args.context,sequence:1,waiting:new Set(),status:'awaiting_selection',cleanup:'pending',selection:null,deadline:performance.now()+timeout,referenceWatchdog:null,referenceUnsubscribe:null};
     const root = document.createElement('div');
     root.setAttribute('data-connector-picker-ui',''); root.setAttribute('data-connector-owned','picker');
     root.setAttribute('popover','manual');
@@ -228,7 +268,7 @@
       root.showPopover();
       if (!root.matches(':popover-open')) throw new Error('top_layer_unavailable');
       guard.activate(event => input(p,event));
-    } catch (_) { root.remove(); return {...fail('input_isolation_unavailable'),cleanup:{status:'confirmed'},pickerId:p.id,nonce:p.nonce,context:p.context,sequence:1}; }
+    } catch (error) { root.remove(); return refuse(error?.message === 'picker_gesture_in_progress' ? error.message : 'input_isolation_unavailable'); }
     current = p;
     p.redraw = () => schedule(p);
     window.addEventListener('resize',p.redraw);
@@ -242,18 +282,24 @@
   function dispatch(args) {
     if (args.cmd === 'start') return start(args);
     const p = current;
-    if (!p || p.id !== args.pickerId || p.nonce !== args.nonce) return fail('picker_not_found');
-    if (args.context && !sameContext(args.context,p.context)) return fail('target_changed');
-    if (args.cmd === 'status') {
-      const state = guard.state();
-      if (p.cleanup === 'unconfirmed' && !state.active && !state.draining && !state.heldInputs) {p.cleanup='confirmed';p.sequence++;}
-      return snapshot(p);
+    if (!p || p.id !== args.pickerId || p.nonce !== args.nonce) {
+      if (args.cmd === 'cancel') { if (abandoned.size > 16) abandoned.clear(); abandoned.add(args.pickerId); }
+      return fail('picker_not_found');
     }
-    if (args.cmd === 'cancel') { finish(p,'cancelled'); return snapshot(p); }
+    if (args.context && !sameContext(args.context,p.context)) return fail('target_changed');
+    if (args.cmd === 'status' || args.cmd === 'cancel') {
+      if (args.cmd === 'cancel') finish(p,'cancelled');
+      // The caller was told that input is still down and cancelled once more:
+      // it accepts that the application sees that input go up.
+      if (args.again && p.cleanup === 'unconfirmed') guard.forget();
+      settle(p);
+      return answer(p,args);
+    }
     if (args.cmd === 'release') { releaseSelected(p); return snapshot(p); }
     if (args.cmd === 'geometry') {
       if (!validTarget(p.selectedNode,p.selectedIdentity) || JSON.stringify(rect(p.selectedNode)) !== JSON.stringify(p.selectedRect)) return fail('capture_context_changed');
-      return {context:p.context,rect:p.selectedRect,selectionId:p.selection.selectionId,ready:true};
+      p.visiblePart ??= visiblePart(p.selectedNode);
+      return p.visiblePart.then(part => ({context:p.context,rect:p.selectedRect,visiblePart:part,selectionId:p.selection.selectionId,ready:true}));
     }
     return fail('invalid_arguments');
   }

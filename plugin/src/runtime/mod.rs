@@ -1,5 +1,7 @@
 mod manager;
 pub mod manifest;
+#[cfg(test)]
+mod tests;
 
 pub use manager::{RuntimeManager, RuntimeTarget, remaining};
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /** Execute JavaScript in the webview. Pass script as first arg, optional --timeout <ms>. */
-import { sendAndPrint } from './connector';
+import { sendAndPrint } from './connector.ts';
 
 const args = process.argv.slice(2);
 const timeoutAt = args.indexOf('--timeout');
@@ -12,12 +12,9 @@ if (!script || !script.trim() || (timeoutMs !== undefined && !(timeoutMs > 0))) 
   process.exit(1);
 }
 
-await sendAndPrint(
-  {
-    type: 'execute_js',
-    script,
-    window_id: 'main',
-    ...(timeoutMs !== undefined ? { timeout_ms: timeoutMs } : {}),
-  },
-  (timeoutMs ?? 30_000) + 5_000,
-);
+await sendAndPrint({
+  type: 'execute_js',
+  script,
+  window_id: 'main',
+  ...(timeoutMs !== undefined ? { timeout_ms: timeoutMs } : {}),
+});

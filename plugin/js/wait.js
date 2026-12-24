@@ -15,7 +15,8 @@
     };
     const onPageHide = () => finish({ found: false, code: 'observation_failed', error: 'Page navigated while waiting' });
     window.addEventListener('pagehide', onPageHide, { once: true });
-    deadlineTimer = setTimeout(() => finish({ found: false, timeout: true }), Math.max(0, timeout));
+    // A longer delay does not fit into a timer, which would then fire at once.
+    deadlineTimer = setTimeout(() => finish({ found: false, timeout: true }), Math.min(Math.max(0, timeout), 2 ** 31 - 1));
     const poll = async () => {
       if (stopped) return;
       try {
@@ -25,7 +26,9 @@
         if (found) finish({ found: true });
         else pollTimer = setTimeout(poll, Math.min(100, Math.max(0, timeout - (Date.now() - start))));
       } catch (error) {
-        finish({ found: false, code: 'observation_failed', error: String(error && error.message || error) });
+        // A Content Security Policy refuses eval with an error of its own kind.
+        const code = error && error.name === 'EvalError' ? 'csp_blocks_eval' : 'observation_failed';
+        finish({ found: false, code, error: String(error && error.message || error) });
       }
     };
     poll();

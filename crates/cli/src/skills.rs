@@ -1,6 +1,10 @@
-//! Bundled skill documents embedded in the CLI binary.
+//! Bundled skill documents embedded in the CLI binary, and the copies of the
+//! skill that are installed on this computer.
 
+use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
+
+use crate::versions::{Version, CLI_VERSION};
 
 pub struct SkillDoc {
     pub name: &'static str,
@@ -49,6 +53,11 @@ const SKILL_DOCS: &[SkillDoc] = &[
         display_path: "references/upgrade-and-smoke.md",
         content: include_str!("../skill/references/upgrade-and-smoke.md"),
     },
+    SkillDoc {
+        name: "troubleshooting",
+        display_path: "references/troubleshooting.md",
+        content: include_str!("../skill/references/troubleshooting.md"),
+    },
 ];
 
 pub fn get(name: &str) -> Option<&'static SkillDoc> {
@@ -75,99 +84,81 @@ pub fn materialize(name: &str) -> Result<PathBuf, String> {
     materialize_doc(doc)
 }
 
-fn local_skill_dirs() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    if let Some(home) = home_dir() {
-        for base in [
-            ".codex/skills/tauri-connector",
-            ".Codex/skills/tauri-connector",
-            ".claude/skills/tauri-connector",
-            ".agents/skills/tauri-connector",
-        ] {
-            paths.push(home.join(base));
-        }
-    }
-    paths
-}
+/// The folders of a project and of the home folder in which agents look for
+/// `skills`, each with the name of such an agent in `npx skills`.
+const AGENT_DIRS: [(&str, &str); 3] = [
+    (".claude", "claude-code"),
+    (".agents", "codex"),
+    (CODEX_DIR, "codex"),
+];
 
-/// One installed skill directory whose files differ from the bundled docs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StaleSkillDir {
+/// Codex still reads the skills here, but the installer leaves them alone.
+const CODEX_DIR: &str = ".codex";
+
+/// An installed copy of this skill.
+#[derive(Debug)]
+pub struct SkillCopy {
+    /// The project or home folder in which it was found.
+    pub base: PathBuf,
     pub dir: PathBuf,
-    /// Bundled files that differ from (or cannot be read in) this copy.
-    pub files: Vec<String>,
-    /// `version:` from the copy's SKILL.md front matter, if any.
-    pub version: Option<String>,
+    real_dir: PathBuf,
+    /// The agents that read it, named as `npx skills` names them.
+    pub agents: Vec<&'static str>,
+    /// `version:` in its SKILL.md. 0.12.0 and older had none.
+    version: Option<String>,
 }
 
-impl StaleSkillDir {
-    /// True when the copy declares a newer version than this CLI bundles,
-    /// so the CLI, not the copy, is out of date.
-    pub fn newer_than_cli(&self) -> bool {
-        self.version
-            .as_deref()
-            .and_then(parse_version)
-            .zip(parse_version(env!("CARGO_PKG_VERSION")))
-            .is_some_and(|(copy, cli)| copy > cli)
+impl SkillCopy {
+    /// How its version compares to that of this CLI. Its text can differ at
+    /// the same version: the installer takes the newest one, released or not.
+    pub fn compared_to_cli(&self) -> Ordering {
+        let version = self.version.as_deref().and_then(Version::parse);
+        version.cmp(&Version::parse(CLI_VERSION))
+    }
+
+    /// Whether `npx skills add` replaces it.
+    pub fn is_replaced(&self) -> bool {
+        !self.dir.starts_with(self.base.join(CODEX_DIR))
     }
 
     pub fn describe(&self) -> String {
-        let version = self.version.as_deref().unwrap_or("unknown version");
-        let relation = if self.newer_than_cli() {
-            "newer than this CLI"
-        } else {
-            "differs from this CLI"
-        };
-        format!(
-            "{} (SKILL.md {version}, {relation} {}; {} file(s): {})",
-            self.dir.display(),
-            env!("CARGO_PKG_VERSION"),
-            self.files.len(),
-            self.files.join(", ")
-        )
+        let dir = self.dir.display();
+        match &self.version {
+            Some(version) => format!("{dir}: version {version}"),
+            None => format!("{dir}: no version, like 0.12.0 and older"),
+        }
     }
 }
 
-pub fn stale_local_skill_docs() -> Vec<StaleSkillDir> {
-    stale_skill_dirs(local_skill_dirs())
-}
-
-fn stale_skill_dirs(dirs: Vec<PathBuf>) -> Vec<StaleSkillDir> {
-    // ~/.codex and ~/.Codex are one directory on a case-insensitive file
-    // system, and a symlinked copy is the same files: report each once.
-    let mut seen = Vec::new();
-    let mut stale = Vec::new();
-    for dir in dirs {
-        let Ok(canonical) = dir.canonicalize() else {
-            continue;
-        };
-        if seen.contains(&canonical) {
-            continue;
+/// The copies of this skill in these folders. One that several agents reach
+/// through links is listed once.
+pub fn installed_copies(bases: &[&Path]) -> Vec<SkillCopy> {
+    let mut copies: Vec<SkillCopy> = Vec::new();
+    for base in bases {
+        for (agent_dir, agent) in AGENT_DIRS {
+            let dir = base.join(agent_dir).join("skills").join("tauri-connector");
+            let Ok(real_dir) = dir.canonicalize() else {
+                continue;
+            };
+            if let Some(copy) = copies.iter_mut().find(|copy| copy.real_dir == real_dir) {
+                if copy.base == *base {
+                    copy.agents.push(agent);
+                }
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(dir.join("SKILL.md")) else {
+                continue;
+            };
+            copies.push(SkillCopy {
+                base: base.to_path_buf(),
+                dir,
+                real_dir,
+                agents: vec![agent],
+                version: front_matter_version(&text),
+            });
         }
-        seen.push(canonical);
-        let files: Vec<String> = SKILL_DOCS
-            .iter()
-            .filter(
-                |doc| match std::fs::read_to_string(dir.join(doc.display_path)) {
-                    Ok(content) => content != doc.content,
-                    Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-                },
-            )
-            .map(|doc| doc.display_path.to_string())
-            .collect();
-        if files.is_empty() {
-            continue;
-        }
-        let version = std::fs::read_to_string(dir.join("SKILL.md"))
-            .ok()
-            .and_then(|text| front_matter_version(&text));
-        stale.push(StaleSkillDir {
-            dir,
-            files,
-            version,
-        });
     }
-    stale
+    copies
 }
 
 fn front_matter_version(text: &str) -> Option<String> {
@@ -178,12 +169,6 @@ fn front_matter_version(text: &str) -> Option<String> {
             .strip_prefix("version:")
             .map(|v| v.trim().trim_matches('"').to_string())
     })
-}
-
-fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
-    let mut parts = text.trim().trim_start_matches('v').split('.');
-    let mut next = || parts.next()?.split(['-', '+']).next()?.parse().ok();
-    Some((next()?, next()?, next()?))
 }
 
 fn materialize_doc(doc: &SkillDoc) -> Result<PathBuf, String> {
@@ -294,47 +279,67 @@ mod tests {
     }
 
     #[test]
-    fn stale_skill_dirs_are_reported_once_per_directory_with_their_version() {
-        let root = std::env::temp_dir().join(format!("tc-skill-stale-{}", std::process::id()));
+    fn a_copy_is_as_old_as_its_version_says() {
+        let copy = |version: Option<&str>| SkillCopy {
+            base: PathBuf::new(),
+            dir: PathBuf::new(),
+            real_dir: PathBuf::new(),
+            agents: Vec::new(),
+            version: version.map(str::to_string),
+        };
+        let bundled = front_matter_version(get("SKILL.md").unwrap().content);
+        for (version, expected) in [
+            (None, Ordering::Less),
+            (Some("0.1.0"), Ordering::Less),
+            (bundled.as_deref(), Ordering::Equal),
+            (Some("999.0.0"), Ordering::Greater),
+        ] {
+            assert_eq!(copy(version).compared_to_cli(), expected, "{version:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_several_agents_reach_is_found_once() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!("tc-skill-copies-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let old = root.join("old");
-        let current = root.join("current");
-        let newer = root.join("newer");
-        for dir in [&old, &current, &newer] {
-            for doc in SKILL_DOCS {
-                let path = dir.join(doc.display_path);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, doc.content).unwrap();
+        let (home, project) = (root.join("home"), root.join("project"));
+        for base in [&home, &project] {
+            for (agent_dir, _) in AGENT_DIRS {
+                std::fs::create_dir_all(base.join(agent_dir).join("skills")).unwrap();
             }
         }
-        let cli = env!("CARGO_PKG_VERSION");
-        let skill = get("SKILL.md").unwrap().content;
-        std::fs::write(
-            old.join("SKILL.md"),
-            skill.replace(&format!("version: {cli}"), "version: 0.1.0"),
-        )
-        .unwrap();
-        std::fs::write(old.join("references/mcp-tools.md"), "old").unwrap();
-        std::fs::write(
-            newer.join("SKILL.md"),
-            skill.replace(&format!("version: {cli}"), "version: 999.0.0"),
-        )
-        .unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&old, root.join("alias")).unwrap();
+        // As `npx skills add` leaves it: the files once, and links to them.
+        let files = home.join(".agents/skills/tauri-connector");
+        std::fs::create_dir(&files).unwrap();
+        std::fs::write(files.join("SKILL.md"), "---\r\nversion: 0.17.12\r\n---\r\n").unwrap();
+        for link in [
+            home.join(".claude/skills/tauri-connector"),
+            project.join(".claude/skills/tauri-connector"),
+        ] {
+            symlink(&files, link).unwrap();
+        }
+        // No skill, only a folder with its name.
+        std::fs::create_dir(home.join(".codex/skills/tauri-connector")).unwrap();
+        let own = project.join(".codex/skills/tauri-connector");
+        std::fs::create_dir(&own).unwrap();
+        std::fs::write(own.join("SKILL.md"), "# Tauri connector").unwrap();
 
-        let mut dirs = vec![old.clone(), current, newer.clone(), root.join("missing")];
-        #[cfg(unix)]
-        dirs.push(root.join("alias"));
-        let stale = stale_skill_dirs(dirs);
-        assert_eq!(stale.len(), 2, "{stale:?}");
-        assert_eq!(stale[0].dir, old);
-        assert_eq!(stale[0].version.as_deref(), Some("0.1.0"));
-        assert_eq!(stale[0].files, vec!["SKILL.md", "references/mcp-tools.md"]);
-        assert!(!stale[0].newer_than_cli());
-        assert_eq!(stale[1].dir, newer);
-        assert!(stale[1].newer_than_cli());
-        assert!(stale[1].describe().contains("newer than this CLI"));
+        let copies = installed_copies(&[&home, &project]);
+        let found: Vec<_> = copies
+            .iter()
+            .map(|copy| (&copy.dir, &*copy.agents, copy.version.as_deref()))
+            .collect();
+        let shared = home.join(".claude/skills/tauri-connector");
+        let expected: [(_, &[_], _); 2] = [
+            (&shared, &["claude-code", "codex"], Some("0.17.12")),
+            (&own, &["codex"], None),
+        ];
+        assert_eq!(found, expected);
+        assert!(copies[0].is_replaced());
+        assert!(!copies[1].is_replaced());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -3,7 +3,7 @@
  *  strategy: css (default) | xpath | text
  *  --off: fire leave events to dismiss dropdown/tooltip
  */
-import { sendAndPrint } from './connector';
+import { sendAndPrint } from './connector.ts';
 
 const args = process.argv.slice(2);
 const off = args.includes('--off');

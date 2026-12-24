@@ -23,6 +23,62 @@ async fn failed_verification_blocks_the_dependent_dispatch() {
     );
 }
 #[tokio::test]
+async fn failures_keep_their_own_code_and_dispatch_state() {
+    use connector_client::outcome::{EffectStatus, ExecutionStatus};
+    let refused = json!({"error":"disabled","outcome":{"execution":"not_dispatched",
+        "verification":"not_requested","effect":"none",
+        "error":{"code":"not_actionable","stage":"resolving","message":"disabled"}}});
+    let report = json!({"code":"run_not_found","stage":"workflow","message":"gone"});
+    let covered = json!({"error":"covered","code":"not_actionable","dispatched":false});
+    for (tool, result, error, execution, effect) in [
+        (
+            "webview_interact",
+            Err(refused.to_string()),
+            "not_actionable: disabled",
+            ExecutionStatus::NotDispatched,
+            EffectStatus::None,
+        ),
+        (
+            "workflow_get",
+            Err(report.to_string()),
+            "run_not_found: gone",
+            ExecutionStatus::Failed,
+            EffectStatus::None,
+        ),
+        (
+            "webview_interact",
+            Ok(covered.clone()),
+            "not_actionable: covered",
+            ExecutionStatus::NotDispatched,
+            EffectStatus::None,
+        ),
+        (
+            "webview_execute_js",
+            Err("outcome_unknown: Connection closed".to_string()),
+            "outcome_unknown: Connection closed",
+            ExecutionStatus::OutcomeUnknown,
+            EffectStatus::Possible,
+        ),
+        (
+            "webview_execute_js",
+            Err("boom".to_string()),
+            "execution_failed: boom",
+            ExecutionStatus::Failed,
+            EffectStatus::Possible,
+        ),
+    ] {
+        let spec = BatchSpec::parse(&json!([{ "tool": tool }])).unwrap();
+        let report = run_batch(&spec, |_, _| std::future::ready(result.clone())).await;
+        let log = &report.logs[0];
+        assert!(log.error.as_deref().unwrap().starts_with(error), "{log:?}");
+        let outcome = log.outcome.as_ref().unwrap();
+        assert_eq!((outcome.execution, outcome.effect), (execution, effect));
+        if let Ok(page_result) = result {
+            assert_eq!(outcome.data, page_result);
+        }
+    }
+}
+#[tokio::test]
 async fn ordinary_query_error_text_is_business_data() {
     let spec = BatchSpec::parse(&json!({"actions":[{"tool":"webview_execute_js"}]})).unwrap();
     let report = run_batch(&spec, |_, _| async {

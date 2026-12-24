@@ -40,7 +40,7 @@ export function decodeRgbaPng(bytes) {
       pixels[i]=(raw[y*(stride+1)+1+x]+[0,a,b,Math.floor((a+b)/2),paeth(a,b,c)][filter])&255;
     }
   }
-  return {width,height,pixel(x,y){assert.ok(Number.isInteger(x)&&Number.isInteger(y)&&x>=0&&y>=0&&x<width&&y<height,'Pixel outside PNG');return [...pixels.subarray((y*width+x)*4,(y*width+x+1)*4)];}};
+  return {width,height,pixels,pixel(x,y){assert.ok(Number.isInteger(x)&&Number.isInteger(y)&&x>=0&&y>=0&&x<width&&y<height,'Pixel outside PNG');return [...pixels.subarray((y*width+x)*4,(y*width+x+1)*4)];}};
 }
 
 export function verifyNativePixels(shot) {

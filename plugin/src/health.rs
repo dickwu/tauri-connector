@@ -7,6 +7,8 @@ use tokio::time::Instant;
 /// A freshly launched app is still loading its first page for this long.
 const STARTUP_GRACE_MS: u64 = 15_000;
 const STARTING_RETRY_MS: u64 = 250;
+/// Longest wait for an IPC call that does nothing.
+const IPC_PROBE_MS: u64 = 1_000;
 
 fn process_age_ms() -> u64 {
     std::time::SystemTime::now()
@@ -18,25 +20,17 @@ fn process_age_ms() -> u64 {
 
 /// Classify a completed runtime probe. The runtime is installed lazily, so an
 /// absent runtime on a loaded page is the normal cold state, not a fault; a
-/// page that is still loading is transient and reported as starting.
-fn classify_probe(probe: &Value, starting: bool) -> (&'static str, &'static str) {
+/// page that is still being parsed is transient and reported as starting. One
+/// that only waits for an image can be used, however young the app is.
+fn classify_probe(probe: &Value) -> (&'static str, &'static str) {
     if probe["runtime"]["ready"] == true {
         ("responsive", "runtime_responsive")
-    } else if probe["runtime"].is_null() {
-        let loaded = probe["readyState"]
-            .as_str()
-            .is_none_or(|state| state == "complete");
-        if starting && !loaded
-            || probe["readyState"]
-                .as_str()
-                .is_some_and(|state| state == "loading")
-        {
-            ("starting", "runtime_starting")
-        } else {
-            ("not_installed", "runtime_not_installed")
-        }
-    } else {
+    } else if !probe["runtime"].is_null() {
         ("unavailable", "runtime_stale")
+    } else if probe["readyState"] == "loading" {
+        ("starting", "runtime_starting")
+    } else {
+        ("not_installed", "runtime_not_installed")
     }
 }
 
@@ -80,7 +74,7 @@ pub async fn query(bridge: &Bridge, args: &Value) -> Result<Value, String> {
     }
     let start = Instant::now();
     let deadline = start + Duration::from_millis(timeout);
-    let mut result = json!({"context":{"appInstanceId":identity::app_instance_id(),"windowId":window},"checks":{"transport":{"status":"responsive","durationMs":0},"bridge":{"status":"not_checked","durationMs":0},"runtime":{"status":"not_checked","durationMs":0}},"conclusion":"transport_responsive","executionReplayed":false,"limitations":["Probe success or timeout does not establish the original operation outcome or a deadlock"]});
+    let mut result = json!({"context":{"appInstanceId":identity::app_instance_id(),"windowId":window},"checks":{"transport":{"status":"responsive","durationMs":0},"bridge":{"status":"not_checked","durationMs":0},"runtime":{"status":"not_checked","durationMs":0},"ipc":{"status":"not_checked","transport":"unknown","durationMs":0}},"conclusion":"transport_responsive","executionReplayed":false,"limitations":["Probe success or timeout does not establish the original operation outcome or a deadlock"]});
     if depth == "transport" {
         return Ok(result);
     }
@@ -127,7 +121,7 @@ pub async fn query(bridge: &Bridge, args: &Value) -> Result<Value, String> {
             if let Some(context) = probe["runtime"].get("context") {
                 result["context"] = context.clone();
             }
-            classify_probe(&probe, starting)
+            classify_probe(&probe)
         }
         Some(Err(crate::bridge::BridgeError::NotDispatched { .. })) if starting => {
             ("starting", "runtime_starting")
@@ -153,12 +147,48 @@ pub async fn query(bridge: &Bridge, args: &Value) -> Result<Value, String> {
     }
     result["checks"]["runtime"] =
         json!({"status":status,"durationMs":probe_start.elapsed().as_millis() as u64});
+    if matches!(status, "responsive" | "not_installed") {
+        result["checks"]["ipc"] = check_ipc(bridge, window, deadline).await;
+    }
     result["conclusion"] = json!(conclusion);
     result["diagnostics"] = bridge.runtime_diagnostics();
     result["diagnostics"]["activeObservers"] = active_observers;
     result["diagnostics"]["inputGuard"] = input_guard;
     note_screen_lock(&mut result);
     Ok(result)
+}
+
+/// How the page sends its IPC calls now, found out with a call of the
+/// connector's own that does nothing. Once Tauri's IPC protocol has failed, a
+/// page sends its calls with postMessage for the rest of its life.
+async fn check_ipc(bridge: &Bridge, window: &str, deadline: Instant) -> Value {
+    let start = Instant::now();
+    let budget = (deadline.saturating_duration_since(start).as_millis() as u64).min(IPC_PROBE_MS);
+    // The page gives up first, so that its answer still arrives.
+    let script = format!(
+        "/*__CONNECTOR_IPC_PROBE__*/window.__CONNECTOR_CAPTURE__?.transport({})",
+        budget * 3 / 4
+    );
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let call = bridge.execute_js_for_window_with_request_id(&script, budget, window, &request_id);
+    let reply = match tokio::time::timeout_at(deadline, call).await {
+        Ok(Ok(reply)) => reply,
+        _ => json!({"answer": "timeout"}),
+    };
+    let status = match reply["answer"].as_str() {
+        Some("timeout") => "unresponsive",
+        Some("unavailable") | None => "unavailable",
+        // Even a refusal came back over IPC.
+        Some(_) => "responsive",
+    };
+    let transport = reply["transport"].as_str().unwrap_or("unknown");
+    let mut check = json!({"status":status,"transport":transport,"durationMs":start.elapsed().as_millis() as u64});
+    if transport == "post_message" {
+        check["note"] = json!(
+            "Tauri's IPC protocol failed in this page, so it sends its calls with postMessage: slower, and invisible to ipc_monitor and ipc_capture. Usually connect-src in the app's Content Security Policy lacks `ipc: http://ipc.localhost`, or a command returned text that is not JSON with `tauri::ipc::Response`"
+        );
+    }
+    check
 }
 
 /// Report the screen lock, and when the page did not answer while locked,
@@ -186,9 +216,56 @@ fn note_screen_lock(result: &mut Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_probe, note_screen_lock};
+    use super::{Instant, check_ipc, classify_probe, note_screen_lock};
     use connector_client::screen::force_screen_locked;
-    use serde_json::json;
+    use serde_json::{Value, json};
+    use std::time::Duration;
+
+    /// The IPC check of a page that answers with `page`, or not at all.
+    async fn ipc_check(page: Option<Value>) -> Value {
+        let (bridge, mut rx) = crate::bridge::test_queued_bridge().await;
+        let answers = async {
+            while let Some(sent) = rx.recv().await {
+                let sent: Value = serde_json::from_str(&sent).unwrap();
+                let asked = sent["script"].as_str().unwrap().contains("transport(");
+                let result = if asked { page.clone() } else { Some(json!(1)) };
+                if let Some(result) = result {
+                    let reply = json!({"id": sent["id"], "result": result});
+                    crate::bridge::test_page_message(&bridge, reply).await;
+                }
+            }
+        };
+        let deadline = Instant::now() + Duration::from_millis(300);
+        tokio::select! {
+            check = check_ipc(&bridge, "main", deadline) => check,
+            () = answers => unreachable!(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_ipc_check_says_how_the_page_sends_its_calls() {
+        for (transport, answer, status) in [
+            ("custom_protocol", "confirmed", "responsive"),
+            ("custom_protocol", "refused", "responsive"),
+            ("post_message", "confirmed", "responsive"),
+            ("unknown", "timeout", "unresponsive"),
+        ] {
+            let page = json!({"transport": transport, "answer": answer});
+            let check = ipc_check(Some(page)).await;
+            assert_eq!(check["status"], status, "{check}");
+            assert_eq!(check["transport"], transport, "{check}");
+            let note = check["note"].as_str().unwrap_or_default();
+            assert_eq!(note.contains("connect-src"), transport == "post_message");
+        }
+        // A page without the connector's script, and one that is busy.
+        for (page, status) in [(Some(Value::Null), "unavailable"), (None, "unresponsive")] {
+            let started = Instant::now();
+            let check = ipc_check(page).await;
+            assert_eq!(check["status"], status, "{check}");
+            assert_eq!(check["transport"], "unknown", "{check}");
+            assert!(started.elapsed() < Duration::from_secs(2));
+        }
+    }
 
     #[test]
     fn a_silent_page_on_a_locked_screen_is_throttled_not_dead() {
@@ -210,35 +287,26 @@ mod tests {
     }
 
     #[test]
-    fn a_cold_loaded_page_is_not_installed_rather_than_missing() {
-        let probe = json!({"available":false,"readyState":"complete","runtime":null});
-        assert_eq!(classify_probe(&probe, false).1, "runtime_not_installed");
-        assert_eq!(classify_probe(&probe, true).1, "runtime_not_installed");
-    }
-
-    #[test]
-    fn a_loading_page_is_starting() {
-        let probe = json!({"available":false,"readyState":"loading","runtime":null});
-        assert_eq!(
-            classify_probe(&probe, false),
-            ("starting", "runtime_starting")
-        );
-        let interactive = json!({"available":false,"readyState":"interactive","runtime":null});
-        assert_eq!(classify_probe(&interactive, true).1, "runtime_starting");
-        assert_eq!(
-            classify_probe(&interactive, false).1,
-            "runtime_not_installed"
-        );
+    fn a_page_without_the_runtime_is_starting_only_while_it_is_parsed() {
+        for (ready_state, expected) in [
+            ("loading", ("starting", "runtime_starting")),
+            // Its last image may never arrive.
+            ("interactive", ("not_installed", "runtime_not_installed")),
+            ("complete", ("not_installed", "runtime_not_installed")),
+        ] {
+            let probe = json!({"available":false,"readyState":ready_state,"runtime":null});
+            assert_eq!(classify_probe(&probe), expected, "{ready_state}");
+        }
     }
 
     #[test]
     fn ready_and_stale_runtimes_keep_their_conclusions() {
         assert_eq!(
-            classify_probe(&json!({"runtime":{"ready":true}}), true).1,
+            classify_probe(&json!({"runtime":{"ready":true}})).1,
             "runtime_responsive"
         );
         assert_eq!(
-            classify_probe(&json!({"runtime":{"ready":false}}), false).1,
+            classify_probe(&json!({"runtime":{"ready":false}})).1,
             "runtime_stale"
         );
     }

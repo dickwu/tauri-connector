@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /** Wait for element or text. Args: <selector_or_text> [--text] [timeout_ms] */
-import { sendAndPrint } from './connector';
+import { sendAndPrint } from './connector.ts';
 
 const arg = process.argv[2];
 const isText = process.argv.includes('--text');
@@ -13,12 +13,9 @@ if (!arg) {
   process.exit(1);
 }
 
-await sendAndPrint(
-  {
-    type: 'wait_for',
-    ...(isText ? { text: arg } : { selector: arg, strategy: 'css' }),
-    timeout,
-    window_id: 'main',
-  },
-  timeout + 5000,
-);
+await sendAndPrint({
+  type: 'wait_for',
+  ...(isText ? { text: arg } : { selector: arg, strategy: 'css' }),
+  timeout,
+  window_id: 'main',
+});

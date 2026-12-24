@@ -2,7 +2,7 @@
 //! never owners of the page interaction, deadline, result or resource lease.
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use connector_client::inspection::PickerRequest;
 use serde_json::{Value, json};
@@ -11,27 +11,116 @@ use tokio::sync::Notify;
 
 use crate::{
     bridge::Bridge,
+    handlers::now_ms,
     state::PluginState,
-    workflow::resources::{Lease, ResourceArbiter},
+    workflow::resources::{LateOutcome, Lease, LeaseRequest, ResourceArbiter},
 };
+
+mod session;
+
+use session::{Answer, Authorized, LivePage, Unfinished};
 
 pub(crate) const MAX_ACTIVE: usize = 4;
 const MAX_RETAINED: usize = 128;
 const RETENTION: Duration = Duration::from_secs(300);
 const MAX_METADATA: usize = 16 * 1024;
 const MAX_IMAGE_TOTAL: usize = 32 * 1024 * 1024;
-const CLEANUP_MS: u64 = 2200;
+/// How long the page gets to hear that its picker is over. A busy or covered
+/// page can take seconds to run the command.
+const ACKNOWLEDGE: Duration = Duration::from_millis(5000);
+/// From then on: how long it gets to swallow the rest of the user's gesture and
+/// confirm. The page itself gives up after two seconds.
+const CLEANUP: Duration = Duration::from_millis(3000);
+/// How often a waiting task looks at what no page reports: the deadline, the
+/// connection and the authorization.
+const HOST_CHECK: Duration = Duration::from_millis(250);
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|p| p.into_inner())
 }
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
 fn error(code: &str) -> Value {
-    json!({"code":code,"stage":"inspection","businessActionDispatched":false})
+    error_with(code, explain(code))
+}
+fn error_with(code: &str, message: &str) -> Value {
+    json!({"code":code,"message":message,"stage":"inspection","businessActionDispatched":false})
+}
+/// A refusal that another moment may lift.
+fn full(code: &str) -> Value {
+    let mut refusal = error(code);
+    refusal["retryableBeforeDispatch"] = json!(true);
+    refusal
+}
+
+/// `cleanup_unconfirmed` once the window is no longer reserved.
+const CLEANUP_NEVER_CONFIRMED: &str = "The page never confirmed that the picker is gone. Its window is free again; if the picker still shows there, cancel again or reload the page";
+
+/// What a code means and what helps, if anything does.
+fn explain(code: &str) -> &'static str {
+    match code {
+        "unauthorized" => "The authorization is missing, belongs to another caller or was revoked",
+        "picker_not_found" => "This app instance knows no picker with that pickerId",
+        "picker_gone" => "The app no longer keeps the result of that picker; start a new one",
+        "request_key_conflict" => {
+            "That requestKey belongs to a picker with other options; use a new key"
+        }
+        "picker_limit_reached" => {
+            "The app already has as many open pickers as it allows; finish or cancel one first"
+        }
+        "picker_registry_full" => {
+            "The app keeps as many picker results as it can and none is old enough to drop; try again in a few minutes"
+        }
+        "expired" => "The picker's timeoutMs passed first",
+        "cancelled" => "The picker was cancelled",
+        "target_changed" => {
+            "The page was reloaded or replaced, or its window closed, and the picker with it; start a new one"
+        }
+        "input_isolation_unavailable" => {
+            "The page cannot keep the user's click from the app: the connector was not there when the page began to load, or the page has no top layer. Reload the page and try again"
+        }
+        "picker_gesture_in_progress" => {
+            "A key or mouse button is still held down in the window. Release it and try again; cancelling again ends a picker without waiting for it"
+        }
+        "picker_install_failed" => "The picker could not be set up in the page",
+        "picker_failed" => "The picker's script failed in the page",
+        "cleanup_unconfirmed" => {
+            "The page did not confirm that the picker is gone, so its window stays reserved for up to a minute. To free it now, cancel again, reload the page or run `tauri-connector resources release <pickerId>` (MCP: resources with action=release and requestId=<pickerId>)"
+        }
+        "selection_metadata_rejected" => {
+            "The page's description of the selected element is incomplete or too large"
+        }
+        "artifact_not_found" => "The app keeps no picker image with that artifactId",
+        "capture_context_changed" => {
+            "The page or the selected element changed before the screenshot was taken"
+        }
+        "geometry_timeout" => {
+            "The page did not say in time where the selected element is, so there is no screenshot"
+        }
+        "geometry_unknown" => {
+            "The place of the selected element in the captured image could not be determined"
+        }
+        "capture_timeout" => "The screenshot was not ready before the picker's timeoutMs passed",
+        "capture_budget_exceeded" => "The screenshot is larger than the app may keep",
+        "capture_not_ready" => "The page was still loading or its window was minimized",
+        "capture_backend_unavailable" => "This app has no such screenshot source",
+        "capture_target_ambiguous" => {
+            "Windows of the app with the same title are at the same place, so the picture could show another one; use the source webview_native"
+        }
+        "redaction_unavailable" => {
+            "Sensitive parts of the page could not be masked, so the screenshot was dropped"
+        }
+        "window_not_visible" => {
+            "The page does not answer while its window is minimized, hidden or covered; bring it to the front"
+        }
+        "screen_locked" => "The page does not answer while the screen is locked",
+        "window_not_ready" | "bridge_not_connected" | "page_not_ready" | "page_navigating" => {
+            "The page is still loading; try again when it is ready"
+        }
+        "origin_not_injected" => {
+            "The window shows a page outside the plugin's injection scope (the app's own pages, its devUrl and the window URLs in its Tauri config), so waiting will not help"
+        }
+        "capture_failed" => "The screenshot could not be taken",
+        _ => "The picker could not go on",
+    }
 }
 
 pub struct PickerService {
@@ -44,14 +133,17 @@ struct Registry {
     gone: VecDeque<String>,
 }
 impl Registry {
+    /// Nothing outlives its retention, whatever became of its cleanup.
     fn reap(&mut self) {
         let expired: Vec<_> = self
             .records
             .iter()
             .filter_map(|(id, record)| {
-                let e = lock(&record.inner);
-                (e.complete && e.lease.is_none() && Instant::now() >= e.retained_until)
-                    .then(|| id.clone())
+                let mut e = lock(&record.inner);
+                (Instant::now() >= e.retained_until).then(|| {
+                    e.lease.take();
+                    id.clone()
+                })
             })
             .collect();
         for id in expired {
@@ -84,6 +176,38 @@ struct Record {
     inner: Mutex<Entry>,
     notify: Notify,
 }
+impl Record {
+    /// Changes the entry and wakes everybody who waits for news.
+    fn update<T>(&self, change: impl FnOnce(&mut Entry) -> T) -> T {
+        let result = change(&mut lock(&self.inner));
+        self.notify.notify_waiters();
+        result
+    }
+
+    /// Returns once `done` holds. Applies the host's own decisions meanwhile,
+    /// so none of them has to wait for the page.
+    async fn until(&self, authorized: Authorized<'_>, done: impl Fn(&Entry) -> bool) {
+        loop {
+            let changed = self.notify.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let permitted = authorized();
+            let (finished, news) = {
+                let mut e = lock(&self.inner);
+                let revision = e.revision;
+                e.enforce(permitted);
+                (done(&e), e.revision != revision)
+            };
+            if news {
+                self.notify.notify_waiters();
+            }
+            if finished {
+                return;
+            }
+            let _ = tokio::time::timeout(HOST_CHECK, changed).await;
+        }
+    }
+}
 struct Entry {
     id: String,
     nonce: String,
@@ -100,10 +224,17 @@ struct Entry {
     selection: Option<Value>,
     screenshot: Value,
     image: Option<Vec<u8>>,
+    /// `pending` while the lease is held, `unconfirmed` once it has become an
+    /// expiring hold in the arbiter.
     cleanup: String,
     cleanup_deadline: Option<Instant>,
+    /// The page has said itself that the picker is over.
+    acknowledged: bool,
+    /// The page gave up on input that was still held down.
+    gesture: bool,
     complete: bool,
     lease: Option<Lease>,
+    arbiter: ResourceArbiter,
     warnings: Vec<String>,
     error: Option<Value>,
     cancel_capture: bool,
@@ -112,82 +243,61 @@ struct Entry {
     connection_pin: Option<crate::bridge::BridgeConnectionPin>,
 }
 impl Entry {
-    fn retain_after_slow_status(
-        &self,
-        command: &str,
-        failure: &Value,
-        connection_live: bool,
-        probe: Result<&Value, &crate::bridge::BridgeError>,
-    ) -> bool {
-        self.active()
-            && command == "status"
-            && failure["transportFailure"] == true
-            && connection_live
-            && match probe {
-                Ok(p) => {
-                    p["pageEpoch"] == self.context["pageEpoch"]
-                        && p["runtime"]["ready"] == true
-                        && p["runtime"]["context"] == self.context
-                }
-                // Only an elapsed response wait is inconclusive. Host target,
-                // authorization, script and channel failures remain terminal.
-                Err(crate::bridge::BridgeError::DispatchedOutcomeUnknown { reason, .. }) => {
-                    matches!(
-                        reason.as_str(),
-                        "WS bridge timeout" | "Script execution timeout (eval path)"
-                    )
-                }
-                Err(_) => false,
-            }
-    }
-    fn cleanup_budget(&self, maximum: u64) -> u64 {
-        self.cleanup_deadline.map_or(maximum, |deadline| {
-            (deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis() as u64)
-                .min(maximum)
-        })
-    }
-    fn begin_target_cleanup(&mut self) {
-        self.terminal("target_changed");
-        self.cancel_capture = true;
-        if self.screenshot["status"] == "pending" {
-            self.screenshot = json!({"status":"failed","error":{"code":"capture_context_changed"}});
-            self.revision += 1;
-        }
-    }
-    fn page_unavailable(&mut self, destroyed: bool) {
-        if self.cleanup == "context_destroyed" {
-            return;
-        }
-        self.begin_target_cleanup();
-        if destroyed {
-            self.cleanup = "context_destroyed".into();
-            self.lease.take();
-        } else {
-            self.cleanup = "unconfirmed".into();
-            self.warnings.push("cleanup_unconfirmed".into());
-        }
-        self.revision += 1;
-    }
     fn active(&self) -> bool {
         matches!(
             self.status.as_str(),
             "created" | "installing" | "awaiting_selection"
         )
     }
+    /// Until the deadline.
+    fn left(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+    fn open(&self) -> bool {
+        self.active() && !self.left().is_zero()
+    }
+    /// How long the page still has to confirm; `None` once that is settled.
+    fn cleanup_left(&self) -> Option<Duration> {
+        let deadline = self
+            .cleanup_deadline
+            .filter(|_| self.cleanup == "pending")?;
+        Some(deadline.saturating_duration_since(Instant::now()))
+    }
     fn terminal(&mut self, status: &str) -> bool {
         if !self.active() {
             return false;
         }
         self.status = status.into();
-        self.cleanup_deadline = Some(Instant::now() + Duration::from_millis(CLEANUP_MS));
+        self.cleanup_deadline = Some(Instant::now() + ACKNOWLEDGE);
         self.revision += 1;
         self.retained_until = Instant::now() + RETENTION;
         self.retained_ms = now_ms() + RETENTION.as_millis() as u64;
         if status != "selected" && self.screenshot["status"] == "pending" {
             self.screenshot = json!({"status":"cancelled"});
         }
+        true
+    }
+    fn fail(&mut self, why: Value) {
+        if self.terminal("failed") {
+            self.warnings.push(match why["code"].as_str() {
+                Some(code @ ("picker_failed" | "selection_metadata_rejected")) => code.into(),
+                _ => "picker_install_failed".into(),
+            });
+            self.error = Some(why);
+        }
+    }
+    fn target_changed(&mut self) {
+        self.terminal("target_changed");
+        self.cancel_capture = true;
+        self.lose_image("capture_context_changed");
+    }
+    /// False if nobody waits for the image any more.
+    fn lose_image(&mut self, code: &str) -> bool {
+        if self.screenshot["status"] != "pending" {
+            return false;
+        }
+        self.screenshot = json!({"status":"failed","error":{"code":code,"message":explain(code)}});
+        self.revision += 1;
         true
     }
     fn revoke(&mut self) {
@@ -200,6 +310,84 @@ impl Entry {
             self.screenshot = json!({"status":"cancelled"});
             self.revision += 1;
         }
+    }
+    /// What the host decides without the page.
+    fn enforce(&mut self, authorized: bool) {
+        if !authorized {
+            self.revoke();
+        }
+        if self
+            .connection_pin
+            .as_ref()
+            .is_some_and(|pin| !pin.is_current())
+        {
+            self.target_changed();
+        }
+        if self.left().is_zero() {
+            self.terminal("expired");
+            if self.lose_image("expired") {
+                self.cancel_capture = true;
+            }
+        }
+    }
+
+    /// The page has nothing of this picker any more, so its window is free.
+    fn cleaned(&mut self, status: &str) {
+        if self.cleanup == "context_destroyed" || self.cleanup == status {
+            return;
+        }
+        if self.cleanup == "unconfirmed" {
+            self.arbiter.settle_late(&self.id, LateOutcome::Succeeded);
+            self.warnings
+                .retain(|warning| warning != "cleanup_unconfirmed");
+        }
+        self.cleanup = status.into();
+        self.lease.take();
+        self.revision += 1;
+    }
+    /// The page may still have the picker, so its window stays reserved. A lease
+    /// would do so for ever; a hold is listed, can be released and expires.
+    fn give_up(&mut self) {
+        if self.cleanup != "pending" {
+            return;
+        }
+        if let Some(lease) = self.lease.take() {
+            lease.quarantine_request("picker_cleanup_unconfirmed", Some(&self.id));
+        }
+        self.cleanup = "unconfirmed".into();
+        self.warnings.push("cleanup_unconfirmed".into());
+        self.revision += 1;
+    }
+    /// For how many milliseconds the hold of [`Self::give_up`] still lasts.
+    fn hold(&self) -> Option<u64> {
+        if self.cleanup != "unconfirmed" {
+            return None;
+        }
+        self.arbiter.list()["quarantined"]
+            .as_array()?
+            .iter()
+            .find(|hold| hold["requestId"] == self.id)?["expiresInMs"]
+            .as_u64()
+    }
+
+    /// Takes in what came of a question. False if it brought no news.
+    fn hear(&mut self, answer: Answer, authorized: bool) -> bool {
+        self.enforce(authorized);
+        let revision = self.revision;
+        match answer {
+            Answer::Report(report) => return self.accept(&report),
+            Answer::Absent(_) => {
+                self.target_changed();
+                self.cleaned("confirmed");
+            }
+            Answer::Replaced => {
+                self.target_changed();
+                self.cleaned("context_destroyed");
+            }
+            Answer::Failed(why) => self.fail(why),
+            Answer::Silent => {}
+        }
+        self.revision != revision
     }
 
     fn accept(&mut self, report: &Value) -> bool {
@@ -215,17 +403,16 @@ impl Entry {
         };
         self.sequence = sequence;
         let status = report["status"].as_str().unwrap_or_default();
-        if status == "selected" && self.active() && Instant::now() < self.deadline {
+        if status == "selected" && self.open() {
             let selection = &report["selection"];
-            if !selection.is_object() || selection.to_string().len() > MAX_METADATA {
-                self.terminal("failed");
-                self.warnings.push("selection_metadata_rejected".into());
-            } else if let Ok(selection) = sanitize_selection(selection) {
+            if selection.is_object()
+                && selection.to_string().len() <= MAX_METADATA
+                && let Ok(selection) = sanitize_selection(selection)
+            {
                 self.selection = Some(selection);
                 self.terminal("selected");
             } else {
-                self.terminal("failed");
-                self.warnings.push("selection_metadata_rejected".into());
+                self.fail(error("selection_metadata_rejected"));
             }
         } else if matches!(
             status,
@@ -239,17 +426,19 @@ impl Entry {
             self.status = status.into();
             self.revision += 1;
         }
-        if let Some(cleanup) = report["cleanup"]["status"]
-            .as_str()
-            .filter(|s| matches!(*s, "confirmed" | "unconfirmed" | "context_destroyed"))
-        {
-            if self.cleanup != cleanup {
-                self.cleanup = cleanup.into();
-                self.revision += 1;
+        if status != "awaiting_selection" && !self.acknowledged {
+            self.acknowledged = true;
+            self.cleanup_deadline = Some(Instant::now() + CLEANUP);
+        }
+        match report["cleanup"]["status"].as_str() {
+            Some(done @ ("confirmed" | "context_destroyed")) => self.cleaned(done),
+            Some("unconfirmed") => {
+                self.gesture = report["cleanup"]["heldInputs"]
+                    .as_u64()
+                    .is_some_and(|held| held > 0);
+                self.give_up();
             }
-            if matches!(cleanup, "confirmed" | "context_destroyed") {
-                self.lease.take();
-            }
+            _ => {}
         }
         true
     }
@@ -257,18 +446,37 @@ impl Entry {
         let mut screenshot = self.screenshot.clone();
         if include_image && let Some(bytes) = &self.image {
             use base64::Engine;
-            if bytes.len() <= 3 * 1024 * 1024 {
-                screenshot["image"]["base64"] =
-                    json!(base64::engine::general_purpose::STANDARD.encode(bytes));
-                screenshot["image"]["mimeType"] = json!("image/png");
-            } else {
-                screenshot["imageOmissionReason"] = json!("output_budget");
-            }
+            screenshot["image"]["base64"] =
+                json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+            screenshot["image"]["mimeType"] = json!("image/png");
         }
+        let hold = self.hold();
+        let mut cleanup =
+            json!({"status":self.cleanup,"leaseReleased":self.lease.is_none() && hold.is_none()});
+        if self.cleanup == "unconfirmed" {
+            let code = if self.gesture {
+                "picker_gesture_in_progress"
+            } else {
+                "cleanup_unconfirmed"
+            };
+            let message = if self.gesture || hold.is_some() {
+                explain(code)
+            } else {
+                CLEANUP_NEVER_CONFIRMED
+            };
+            cleanup["error"] = json!({"code":code,"message":message});
+        }
+        if let Some(ms) = hold {
+            cleanup["holdExpiresInMs"] = json!(ms);
+        }
+        let error = self.error.clone().or_else(|| {
+            matches!(self.status.as_str(), "target_changed" | "expired")
+                .then(|| error(&self.status))
+        });
         json!({"pickerId":self.id,"requestKey":self.request.request_key,"status":self.status,"revision":self.revision,
             "resultComplete":self.complete,"context":self.context,"selection":self.selection,"screenshot":screenshot,
-            "cleanup":{"status":self.cleanup,"leaseReleased":self.lease.is_none()},"deadlineAtMs":self.deadline_ms,
-            "retainedUntil":self.retained_ms,"businessActionDispatched":false,"sideEffects":[],"error":self.error,"warnings":self.warnings,
+            "cleanup":cleanup,"deadlineAtMs":self.deadline_ms,
+            "retainedUntil":self.retained_ms,"businessActionDispatched":false,"sideEffects":[],"error":error,"warnings":self.warnings,
             "limitations":["No isolation guarantee against earlier page-global listeners","Light DOM element boundaries only","Selection does not authorize workflow spec mutation","Screenshot and selection are separate observations"]})
     }
 }
@@ -327,16 +535,9 @@ impl PickerService {
         let registry = lock(&self.registry);
         for record in registry.records.values() {
             let mut e = lock(&record.inner);
-            if e.request.window_id == window && (!e.complete || e.lease.is_some()) {
-                e.terminal("target_changed");
-                e.cancel_capture = true;
-                e.cleanup = "context_destroyed".into();
-                e.lease.take();
-                if e.screenshot["status"] == "pending" {
-                    e.screenshot =
-                        json!({"status":"failed","error":{"code":"capture_context_changed"}});
-                }
-                e.revision += 1;
+            if e.request.window_id == window && (!e.complete || e.cleanup == "unconfirmed") {
+                e.target_changed();
+                e.cleaned("context_destroyed");
                 record.notify.notify_waiters();
             }
         }
@@ -371,17 +572,23 @@ impl PickerService {
                 e.active() || e.cleanup == "pending"
             })
             .count();
-        if active >= MAX_ACTIVE || registry.records.len() >= MAX_RETAINED {
-            return Err(error("resource_busy"));
+        if active >= MAX_ACTIVE {
+            return Err(full("picker_limit_reached"));
         }
-        // One UI-window lease permits independent windows but intersects the
-        // existing workflow and legacy parent/UI-window leases and quarantine.
-        let lease = arbiter.try_acquire(vec![format!("ui/window/{}", request.window_id)])?;
+        if registry.records.len() >= MAX_RETAINED {
+            return Err(full("picker_registry_full"));
+        }
         let id = format!(
             "{}:picker:{}",
             crate::identity::app_instance_id(),
             uuid::Uuid::new_v4()
         );
+        // One UI-window lease permits independent windows but intersects the
+        // existing workflow and legacy parent/UI-window leases and quarantine.
+        let lease = arbiter.try_acquire(
+            LeaseRequest::exclusive([format!("ui/window/{}", request.window_id)])
+                .held_by(format!("webview_select_element {id}")),
+        )?;
         let deadline = Instant::now() + Duration::from_millis(request.timeout_ms);
         let deadline_ms = now_ms() + request.timeout_ms;
         let entry = Entry {
@@ -401,8 +608,11 @@ impl PickerService {
             image: None,
             cleanup: "pending".into(),
             cleanup_deadline: None,
+            acknowledged: false,
+            gesture: false,
             complete: false,
             lease: Some(lease),
+            arbiter: arbiter.clone(),
             warnings: vec![],
             error: None,
             cancel_capture: false,
@@ -434,7 +644,7 @@ impl PickerService {
         if e.generation != generation {
             return Err(error("unauthorized"));
         }
-        if e.complete && Instant::now() >= e.retained_until {
+        if Instant::now() >= e.retained_until {
             return Err(error("picker_gone"));
         }
         Ok(record.clone())
@@ -452,7 +662,7 @@ impl PickerService {
             .as_ref()
             .is_some_and(|pin| !pin.is_current())
         {
-            e.begin_target_cleanup();
+            e.target_changed();
             return false;
         }
         if Instant::now() >= e.deadline
@@ -501,12 +711,8 @@ pub fn artifact_read(id: &str, args: &Value, state: &PluginState) -> Result<Valu
         .unwrap_or(false)
     {
         use base64::Engine;
-        if bytes.len() <= 3 * 1024 * 1024 {
-            report["base64"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
-            report["mimeType"] = json!("image/png");
-        } else {
-            report["imageOmissionReason"] = json!("output_budget");
-        }
+        report["base64"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+        report["mimeType"] = json!("image/png");
     }
     if !state.workflow.inspection_authorized(generation) {
         return Err(error("unauthorized"));
@@ -521,568 +727,102 @@ pub async fn handle(
     state: &PluginState,
 ) -> Result<Value, Value> {
     let generation = state.workflow.inspection_authorize(args)?;
+    let authorized = || state.workflow.inspection_authorized(generation);
     let request = PickerRequest::parse(args)?;
     let cancel_request = request.action == "cancel";
     let convenience = request.convenience;
-    let wait_ms = request.wait_ms;
+    let wait = Duration::from_millis(request.wait_ms);
     let include_image = request.include_image;
     let record = if request.action == "start" {
-        let app = app.ok_or_else(|| error("target_changed"))?;
-        validate_window(app, &request.window_id)?;
-        state.workflow.recover_before_inspection().await?;
+        let app = app.ok_or_else(|| error("window_not_ready"))?;
+        validate_window(app, &request.window_id).await?;
         let (record, new) = state
             .picker
             .reserve(request, generation, &state.workflow.resources)?;
         if new {
-            let reservation = state.workflow.reserve_inspection_memory(64 * 1024);
-            match reservation {
+            match state.workflow.reserve_inspection_memory(64 * 1024) {
                 Ok(reservation) => lock(&record.inner).metadata_reservation = Some(reservation),
                 Err(failure) => {
-                    let mut e = lock(&record.inner);
-                    e.terminal("failed");
-                    e.cleanup = "confirmed".into();
-                    e.lease.take();
-                    e.complete = true;
+                    record.update(|e| {
+                        e.fail(failure.clone());
+                        e.cleaned("confirmed");
+                        e.complete = true;
+                    });
                     return Err(failure);
                 }
             }
-            let (record, bridge, state, app) =
-                (record.clone(), bridge.clone(), state.clone(), app.clone());
-            tauri::async_runtime::spawn(async move {
-                run(record, bridge, app, state).await;
-            });
+            tauri::async_runtime::spawn(session::run(
+                Unfinished(record.clone()),
+                bridge.clone(),
+                app.clone(),
+                state.clone(),
+            ));
         }
         record
     } else {
         let record = state
             .picker
             .get(request.picker_id.as_deref().unwrap_or_default(), generation)?;
-        if request.action == "cancel" {
-            let retry_cleanup = {
-                let mut e = lock(&record.inner);
+        if cancel_request {
+            let unconfirmed = record.update(|e| {
                 e.terminal("cancelled");
                 if e.screenshot["status"] == "pending" {
                     e.cancel_capture = true;
                     e.screenshot = json!({"status":"cancelled"});
                     e.revision += 1;
                 }
-                e.complete && e.cleanup == "unconfirmed"
-            };
-            record.notify.notify_waiters();
-            if retry_cleanup {
-                if let Ok(report) = page_call(bridge, &record, "status", 500).await {
-                    lock(&record.inner).accept(&report);
-                }
-                record.notify.notify_waiters();
+                e.cleanup == "unconfirmed"
+            });
+            if unconfirmed {
+                let page = LivePage {
+                    bridge,
+                    app,
+                    record: &record,
+                    authorized: &authorized,
+                };
+                session::cancel_again(&record, &page, &authorized).await;
             }
         }
         record
     };
-    let until = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
     let revision = lock(&record.inner).revision;
-    loop {
-        let changed = record.notify.notified();
-        tokio::pin!(changed);
-        changed.as_mut().enable();
-        let done = {
-            let e = lock(&record.inner);
-            e.complete
-                || if convenience {
-                    !e.active()
-                } else {
-                    e.revision != revision
-                }
-        };
-        if done || wait_ms == 0 || tokio::time::timeout_at(until, &mut changed).await.is_err() {
-            break;
-        }
-    }
-    if !state.workflow.inspection_authorized(generation) {
+    let news = record.until(&authorized, |e| {
+        e.complete
+            || if convenience {
+                !e.active()
+            } else {
+                e.revision != revision
+            }
+    });
+    let _ = tokio::time::timeout(wait, news).await;
+    if !authorized() {
         return Err(error("unauthorized"));
     }
     let mut report = lock(&record.inner).report(include_image);
     if cancel_request {
         report["cancellationAccepted"] = json!(true);
     }
-    if !state.workflow.inspection_authorized(generation) {
+    if !authorized() {
         return Err(error("unauthorized"));
     }
     Ok(report)
 }
-fn validate_window(app: &tauri::AppHandle, window: &str) -> Result<(), Value> {
-    let window = app
-        .get_webview_window(window)
-        .ok_or_else(|| error("target_changed"))?;
-    let url = crate::webview_url::current(&window).map_err(|_| error("unauthorized"))?;
+async fn validate_window(app: &tauri::AppHandle, label: &str) -> Result<(), Value> {
+    let window = app.get_webview_window(label).ok_or_else(|| {
+        error_with(
+            "window_not_ready",
+            &format!(
+                "The app has no webview window labelled '{label}' (it may still be starting, or the label is wrong); `tauri-connector windows` lists them"
+            ),
+        )
+    })?;
+    let url = crate::webview_url::current_async(&window, Duration::from_secs(2))
+        .await
+        .map_err(|reason| session::refusal(&reason))?;
     if !crate::identity::origin_allowed(app, &url) {
-        return Err(error("unauthorized"));
+        return Err(error("origin_not_injected"));
     }
     Ok(())
-}
-async fn page_call(
-    bridge: &Bridge,
-    record: &Record,
-    command: &str,
-    budget: u64,
-) -> Result<Value, Value> {
-    page_call_authorized(bridge, record, command, budget, &|| true).await
-}
-fn page_transport_failure(command: &str, failure: crate::bridge::BridgeError) -> Value {
-    let mut report = error("target_changed");
-    report["transportFailure"] = json!(!matches!(
-        failure,
-        crate::bridge::BridgeError::ExecutionFailed { .. }
-    ));
-    // The typed transport boundary proves the UI start never reached the page.
-    // A dispatched failure/unknown outcome does not permit this shortcut.
-    if command == "start" && !failure.is_dispatched() {
-        report["cleanupConfirmed"] = json!(true);
-    }
-    report
-}
-async fn page_call_authorized(
-    bridge: &Bridge,
-    record: &Record,
-    command: &str,
-    budget: u64,
-    authorize: &(dyn Fn() -> bool + Send + Sync),
-) -> Result<Value, Value> {
-    let (window, args, pin, require_pin) = {
-        let e = lock(&record.inner);
-        (
-            e.request.window_id.clone(),
-            json!({"cmd":command,"pickerId":e.id,"nonce":e.nonce,"context":e.context,"timeoutMs":e.deadline.saturating_duration_since(Instant::now()).as_millis() as u64}),
-            e.connection_pin.clone(),
-            command == "start" || command == "geometry" || (command == "status" && e.active()),
-        )
-    };
-    let permitted =
-        || authorize() && (!require_pin || pin.as_ref().is_some_and(|pin| pin.is_current()));
-    let result = bridge
-        .execute_runtime_authorized(
-            &window,
-            "picker",
-            args.clone(),
-            budget,
-            &uuid::Uuid::new_v4().to_string(),
-            &permitted,
-        )
-        .await
-        .map_err(|failure| page_transport_failure(command, failure))?;
-    if require_pin && !pin.as_ref().is_some_and(|pin| pin.is_current()) {
-        return Err(error("target_changed"));
-    }
-    if result.get("error").is_some_and(|e| !e.is_null()) {
-        let mut failure = result["error"].clone();
-        if result["cleanup"]["status"] == "confirmed"
-            && result["pickerId"] == args["pickerId"]
-            && result["nonce"] == args["nonce"]
-        {
-            failure["cleanupConfirmed"] = json!(true);
-        }
-        return Err(failure);
-    }
-    Ok(result)
-}
-async fn run(record: Arc<Record>, bridge: Bridge, app: tauri::AppHandle, state: PluginState) {
-    let (window, generation, budget) = {
-        let mut e = lock(&record.inner);
-        if !e.active() || Instant::now() >= e.deadline {
-            e.terminal("expired");
-            e.cleanup = "confirmed".into();
-            e.lease.take();
-            e.complete = true;
-            e.revision += 1;
-            record.notify.notify_waiters();
-            return;
-        }
-        e.status = "installing".into();
-        e.revision += 1;
-        (
-            e.request.window_id.clone(),
-            e.generation,
-            e.deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis() as u64,
-        )
-    };
-    record.notify.notify_waiters();
-    let connection_pin = bridge.pin_connection(&window).await;
-    lock(&record.inner).connection_pin = Some(connection_pin);
-    let prepared = bridge.runtime_context(&window, budget.min(5000)).await;
-    match prepared {
-        Ok(context) => {
-            lock(&record.inner).context = serde_json::to_value(context).unwrap_or(Value::Null);
-        }
-        Err(_) => {
-            let mut e = lock(&record.inner);
-            e.terminal("failed");
-            e.cleanup = "confirmed".into();
-            e.lease.take();
-            e.warnings.push("picker_install_failed".into());
-            e.error = Some(error("picker_install_failed"));
-            e.complete = true;
-            record.notify.notify_waiters();
-            return;
-        }
-    }
-    if state.workflow.inspection_authorized(generation) && lock(&record.inner).active() {
-        // The record and its receive path exist before the page exposes UI.
-        let remaining = lock(&record.inner)
-            .deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis() as u64;
-        match page_call_authorized(&bridge, &record, "start", remaining.min(5000), &|| {
-            state.workflow.inspection_authorized(generation) && {
-                let e = lock(&record.inner);
-                e.active() && Instant::now() < e.deadline
-            }
-        })
-        .await
-        {
-            Ok(report) => {
-                let mut e = lock(&record.inner);
-                if !state.workflow.inspection_authorized(generation) {
-                    e.revoke();
-                }
-                if e.active()
-                    && e.connection_pin
-                        .as_ref()
-                        .is_some_and(|pin| !pin.is_current())
-                {
-                    e.begin_target_cleanup();
-                } else {
-                    e.accept(&report);
-                }
-            }
-            Err(failure) => {
-                let mut e = lock(&record.inner);
-                e.terminal("failed");
-                e.warnings.push("picker_install_failed".into());
-                let code = failure["code"]
-                    .as_str()
-                    .filter(|code| {
-                        matches!(
-                            *code,
-                            "input_isolation_unavailable"
-                                | "unauthorized"
-                                | "target_changed"
-                                | "runtime_version_mismatch"
-                                | "runtime_missing"
-                        )
-                    })
-                    .unwrap_or("picker_install_failed");
-                e.error = Some(error(code));
-                if failure["cleanupConfirmed"] == true {
-                    e.cleanup = "confirmed".into();
-                    e.lease.take();
-                }
-            }
-        }
-        record.notify.notify_waiters();
-    } else {
-        let mut e = lock(&record.inner);
-        e.terminal("cancelled");
-        // Cancellation during runtime preparation did not dispatch a UI start.
-        if e.cleanup != "context_destroyed" {
-            e.cleanup = "confirmed".into();
-            e.lease.take();
-            e.revision += 1;
-        }
-    }
-    let mut capture_started = false;
-    loop {
-        let authorized = state.workflow.inspection_authorized(generation);
-        {
-            let mut e = lock(&record.inner);
-            if !authorized {
-                e.revoke();
-            }
-            if e.connection_pin
-                .as_ref()
-                .is_some_and(|pin| !pin.is_current())
-            {
-                e.begin_target_cleanup();
-            }
-            if Instant::now() >= e.deadline {
-                e.terminal("expired");
-                if e.screenshot["status"] == "pending" {
-                    e.cancel_capture = true;
-                    e.screenshot = json!({"status":"failed","error":{"code":"expired"}});
-                    e.revision += 1;
-                }
-            }
-        }
-        let (active, selected, cleanup_done, needs_capture, cancel_capture) = {
-            let e = lock(&record.inner);
-            (
-                e.active(),
-                e.status == "selected",
-                matches!(e.cleanup.as_str(), "confirmed" | "context_destroyed"),
-                e.screenshot["status"] == "pending",
-                e.cancel_capture,
-            )
-        };
-        if selected && needs_capture && !capture_started && authorized {
-            capture_started = true;
-            let (rec, b, a, s) = (record.clone(), bridge.clone(), app.clone(), state.clone());
-            tauri::async_runtime::spawn(async move {
-                capture(rec, b, a, s).await;
-            });
-        }
-        if !active && cleanup_done && !needs_capture {
-            break;
-        }
-        if !active && lock(&record.inner).cleanup_budget(CLEANUP_MS) == 0 && !cleanup_done {
-            {
-                let mut e = lock(&record.inner);
-                let warned = e
-                    .warnings
-                    .iter()
-                    .any(|warning| warning == "cleanup_unconfirmed");
-                if e.cleanup != "unconfirmed" || !warned {
-                    e.cleanup = "unconfirmed".into();
-                    if !warned {
-                        e.warnings.push("cleanup_unconfirmed".into());
-                    }
-                    e.revision += 1;
-                }
-            }
-            // Retain the UI lease; it is distinct from workflow write quarantine.
-            if !needs_capture {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            continue;
-        }
-        let cmd = if !active && (!selected || cancel_capture) {
-            "cancel"
-        } else {
-            "status"
-        };
-        let call_budget = lock(&record.inner).cleanup_budget(if active { 500 } else { CLEANUP_MS });
-        match page_call(&bridge, &record, cmd, call_budget).await {
-            Ok(report) => {
-                let mut e = lock(&record.inner);
-                if !state.workflow.inspection_authorized(generation) {
-                    e.revoke();
-                }
-                if e.active()
-                    && e.connection_pin
-                        .as_ref()
-                        .is_some_and(|pin| !pin.is_current())
-                {
-                    e.begin_target_cleanup();
-                    record.notify.notify_waiters();
-                } else if e.accept(&report) {
-                    record.notify.notify_waiters();
-                }
-            }
-            Err(failure) => {
-                let destroyed = app.get_webview_window(&window).is_none()
-                    || crate::identity::window_instance_id(&window)
-                        != lock(&record.inner).context["windowInstanceId"]
-                            .as_str()
-                            .unwrap_or_default();
-                {
-                    let mut e = lock(&record.inner);
-                    if destroyed || e.cleanup == "context_destroyed" {
-                        e.page_unavailable(true);
-                        break;
-                    }
-                }
-                let probe_budget = {
-                    let e = lock(&record.inner);
-                    if e.active() {
-                        (e.deadline
-                            .saturating_duration_since(Instant::now())
-                            .as_millis() as u64)
-                            .min(1500)
-                    } else {
-                        e.cleanup_budget(300)
-                    }
-                };
-                let probe = bridge.probe_runtime(&window, probe_budget).await;
-                let context_changed = probe.as_ref().ok().is_some_and(|p| {
-                    (p["pageEpoch"].is_string()
-                        && p["pageEpoch"] != lock(&record.inner).context["pageEpoch"])
-                        || (p["runtime"]["ready"] == true
-                            && p["runtime"]["context"] != lock(&record.inner).context)
-                });
-                let mut e = lock(&record.inner);
-                if destroyed || context_changed || e.cleanup == "context_destroyed" {
-                    e.page_unavailable(true);
-                    break;
-                }
-                let connection_live = e
-                    .connection_pin
-                    .as_ref()
-                    .is_some_and(|pin| pin.is_current());
-                if e.retain_after_slow_status(cmd, &failure, connection_live, probe.as_ref()) {
-                    // A slow read on the same connection/document is not a
-                    // target change. Keep its original state and deadline;
-                    // only status is polled again, never start or business work.
-                    continue;
-                }
-                // Retry only this picker's idempotent cancel/status within the
-                // existing terminal budget, retaining its original context.
-                e.begin_target_cleanup();
-                record.notify.notify_waiters();
-            }
-        }
-        let pause = lock(&record.inner).cleanup_budget(50);
-        tokio::time::sleep(Duration::from_millis(pause)).await;
-    }
-    // The selected-node reference belongs to the image phase. Release it before
-    // resultComplete, without probing a context already known to be destroyed.
-    let release_budget = {
-        let e = lock(&record.inner);
-        if e.cleanup == "context_destroyed" {
-            0
-        } else if e.cleanup == "confirmed" {
-            (e.deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis() as u64)
-                .min(300)
-        } else {
-            e.cleanup_budget(300)
-        }
-    };
-    if release_budget > 0 {
-        let _ = page_call(&bridge, &record, "release", release_budget).await;
-    }
-    {
-        let mut e = lock(&record.inner);
-        e.complete = true;
-        e.revision += 1;
-        if !state.workflow.inspection_authorized(generation) {
-            e.revoke();
-        }
-    }
-    record.notify.notify_waiters();
-}
-
-async fn capture(record: Arc<Record>, bridge: Bridge, app: tauri::AppHandle, state: PluginState) {
-    let (window, context, target, source, budget, generation) = {
-        let e = lock(&record.inner);
-        (
-            e.request.window_id.clone(),
-            e.context.clone(),
-            e.selection
-                .as_ref()
-                .map(|s| s["rect"].clone())
-                .unwrap_or(Value::Null),
-            e.request.screenshot_source.clone(),
-            e.deadline
-                .saturating_duration_since(Instant::now())
-                .as_millis() as u64,
-            e.generation,
-        )
-    };
-    let result: Result<crate::screenshot::ProtectedCapture, String> = {
-        let capture_work = async {
-            let target = serde_json::from_value::<crate::screenshot::RectCss>(target)
-                .map_err(|_| "capture_context_changed".to_string())?;
-            let request = crate::screenshot::CaptureRequest {
-                window_id: window,
-                context,
-                source: serde_json::from_value(json!(source))
-                    .map_err(|_| "invalid_source".to_string())?,
-                target: Some(target),
-                timeout_ms: budget,
-                max_width: None,
-            };
-            crate::screenshot::capture_protected(&app, &bridge, request, || async {
-                if !state.workflow.inspection_authorized(generation) {
-                    return Err("unauthorized".into());
-                }
-                if lock(&record.inner).cancel_capture {
-                    return Err("cancelled".into());
-                }
-                let geometry = page_call(&bridge, &record, "geometry", 500)
-                    .await
-                    .map_err(|_| "capture_context_changed".to_string())?;
-                if geometry["ready"] != true {
-                    return Err("capture_context_changed".into());
-                }
-                Ok(())
-            })
-            .await
-        };
-        tokio::pin!(capture_work);
-        loop {
-            let changed = record.notify.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if lock(&record.inner).cancel_capture {
-                break Err("cancelled".into());
-            }
-            if !state.workflow.inspection_authorized(generation) {
-                break Err("unauthorized".into());
-            }
-            tokio::select! {
-                result=&mut capture_work=>break result,
-                _=&mut changed=>{}
-            }
-        }
-    }; // Dropping the wait drops receivers; native work keeps its bounded permit until its callback.
-    match result {
-        Ok(captured) if state.workflow.inspection_authorized(generation) => {
-            let charge = state.workflow.reserve_inspection_memory(captured.png.len());
-            if let Ok(charge) = charge {
-                lock(&record.inner).image_reservation = Some(charge);
-            } else {
-                let mut e = lock(&record.inner);
-                if e.screenshot["status"] == "pending" {
-                    e.screenshot =
-                        json!({"status":"failed","error":{"code":"capture_budget_exceeded"}});
-                    e.revision += 1;
-                }
-                record.notify.notify_waiters();
-                return;
-            }
-            if !state
-                .picker
-                .save_image(&record, captured.png, captured.metadata)
-            {
-                let mut e = lock(&record.inner);
-                e.image_reservation.take();
-                if e.screenshot["status"] == "pending" {
-                    e.screenshot =
-                        json!({"status":"failed","error":{"code":"capture_budget_exceeded"}});
-                    e.revision += 1;
-                }
-            }
-        }
-        result => {
-            let mut e = lock(&record.inner);
-            if e.screenshot["status"] == "pending" {
-                // Avoid reflecting backend exception strings into a rich observation.
-                let code = match result.as_ref().err().and_then(|s| s.split(':').next()) {
-                    Some(
-                        code @ ("redaction_unavailable"
-                        | "capture_context_changed"
-                        | "capture_timeout"
-                        | "capture_budget_exceeded"
-                        | "geometry_unknown"
-                        | "unauthorized"
-                        | "cancelled"),
-                    ) => code,
-                    _ => {
-                        if result.is_err() {
-                            "capture_failed"
-                        } else {
-                            "unauthorized"
-                        }
-                    }
-                };
-                e.screenshot = json!({"status":"failed","error":{"code":code}});
-                e.warnings.push(code.into());
-                e.revision += 1;
-            }
-        }
-    }
-    record.notify.notify_waiters();
 }
 
 #[cfg(test)]

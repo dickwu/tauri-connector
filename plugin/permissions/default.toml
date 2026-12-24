@@ -3,4 +3,5 @@ description = "Default permissions for the Connector plugin"
 permissions = [
     "allow-push-dom", "allow-push-logs", "allow-set-pointed-element", "allow-push-ipc-event",
     "allow-push-capture-events", "allow-capture-self-test", "allow-push-event", "allow-push-runtime",
+    "allow-page-ready",
 ]

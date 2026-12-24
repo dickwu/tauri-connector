@@ -1,0 +1,6 @@
+# Records that would drown every search. ripgrep and the tools built on it skip
+# them; `rg --no-ignore` searches them.
+/docs/acceptance/
+/docs/upgrade-evidence/
+/docs/upgrade-implementation-status.md
+/docs/benchmarks/*.json

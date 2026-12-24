@@ -1,4 +1,4 @@
-//! MCP tool schema definitions shared by embedded and standalone MCP tests.
+//! MCP tool list and instructions, the same in the embedded and the standalone server.
 
 // This file is canonical here; crates/mcp-server/src/mcp_tool_schema.rs is a byte-for-byte
 // vendored copy so the standalone crate packages self-contained for crates.io (a parity test
@@ -8,417 +8,484 @@
 // `cargo fmt --all -- --check` fail forever.
 use serde_json::json;
 
-/// The same terminal-status contract is used by CLI and both MCP adapters.
-pub fn workflow_report_exit_code(report: &serde_json::Value) -> i32 {
-    match report.get("status").and_then(serde_json::Value::as_str) {
-        Some("completed") => {
-            let verdicts = ["goalStatus", "originalTestVerdict"]
-                .map(|field| report.get(field).and_then(serde_json::Value::as_str));
-            if verdicts.contains(&Some("failed")) {
-                1
-            } else if verdicts.contains(&Some("inconclusive")) {
-                2
-            } else {
-                0
-            }
-        }
-        Some("failed" | "cancelled" | "expired" | "rejected") => 1,
-        _ => 2,
+/// The everyday tools: all that the opt-in `core` profile lists. The others
+/// still answer when called by name.
+pub const CORE_TOOLS: &[&str] = &[
+    "webview_dom_snapshot",
+    "webview_search_snapshot",
+    "webview_find_element",
+    "webview_interact",
+    "webview_keyboard",
+    "webview_locator",
+    "webview_wait_for",
+    "webview_act_and_verify",
+    "webview_screenshot",
+    "webview_execute_js",
+    "manage_window",
+    "ipc_execute_command",
+    "read_logs",
+    "debug_mark",
+    "debug_snapshot",
+    "resources",
+    "list_devices",
+    // Only the standalone server has it.
+    "driver_session",
+];
+
+/// Cut a `tools/list` result down to [`CORE_TOOLS`].
+pub fn keep_core_tools(list: &mut serde_json::Value) {
+    if let Some(tools) = list["tools"].as_array_mut() {
+        tools.retain(|tool| CORE_TOOLS.iter().any(|name| tool["name"] == *name));
     }
 }
 
 /// Return the list of tool definitions for `tools/list`.
+///
+/// Clients pass these schemas on to model APIs that refuse `oneOf`, `anyOf` and
+/// `allOf` at the root. Which arguments exclude each other is therefore said in
+/// the descriptions and checked when the tool runs.
 pub fn tool_definitions() -> serde_json::Value {
+    let window = json!({ "type": "string", "default": "main" });
+    let token = json!({ "type": "string" });
+    let since = json!({ "type": "integer", "minimum": 0, "description": "Only entries from this time on (epoch ms)" });
+    let since_mark = json!({ "type": "string", "description": "Only entries since this mark (markId from debug_mark)" });
+    let limit = json!({ "type": "integer", "minimum": 1, "default": 100 });
     json!({
         "tools": [
             tool_def("workflow_run",
-                "Submit a known strict sequential workflow to the app-owned executor. Reuse runKey after a lost response; do not replay writes. Requires host-configured authToken. waitMs only bounds response waiting; returned runId remains queryable after disconnect.",
+                "Run known steps, strictly in order, inside the app. The run goes on if you disconnect; read it with workflow_get. After a lost reply send the same runKey again: that does not repeat any write. Requires authToken.",
                 workflow_run_schema()
             ),
             tool_def("workflow_get",
-                "Read an existing app-owned run and evidence without dispatching business actions. Use evidenceId and offset for bounded UTF-8 JSON text pages; continue with evidencePage.nextOffset. Requires host-configured authToken.",
-                json!({ "type": "object", "additionalProperties": false, "properties": {
+                "Read a run and its evidence without dispatching anything. Long evidence comes in pages: pass evidenceId, then its evidencePage.nextOffset as offset. Requires authToken.",
+                json!({ "type": "object", "properties": {
                     "runId": { "type": "string", "minLength": 1 },
                     "cursor": { "type": "integer", "minimum": 0 },
-                    "evidenceId": { "type": "string", "minLength": 1, "description": "A retained evidence reference from this run" },
-                    "offset": { "type": "integer", "minimum": 0, "description": "UTF-8 byte offset; requires evidenceId. Use the returned nextOffset" },
+                    "evidenceId": { "type": "string", "minLength": 1, "description": "An evidence reference of this run" },
+                    "offset": { "type": "integer", "minimum": 0, "description": "Byte offset into that evidence" },
                     "include": { "type": "array", "items": { "type": "string", "enum": ["steps", "events", "evidence"] } },
-                    "authToken": { "type": "string" }
+                    "authToken": token
                 }, "required": ["runId"], "dependentRequired": { "offset": ["evidenceId"] } })
             ),
             tool_def("workflow_cancel",
-                "Request that a run stops future dispatch. Cancellation does not roll back effects or prove an in-flight write stopped. Requires host-configured authToken.",
-                json!({ "type": "object", "additionalProperties": false, "properties": {
+                "Stop a run from dispatching further steps. That neither undoes effects nor proves that a write in progress stopped. Requires authToken.",
+                json!({ "type": "object", "properties": {
                     "runId": { "type": "string", "minLength": 1 },
-                    "authToken": { "type": "string" }
+                    "authToken": token
                 }, "required": ["runId"] })
             ),
             tool_def("workflow_resume",
-                "Continue at a safe app-owned checkpoint, or reconcile using read-only observations. Use the current revision/checkpoint from workflow_get. Never replays an uncertain write. Requires host-configured authToken.",
-                json!({ "type": "object", "additionalProperties": false, "properties": {
+                "Continue a paused run at its checkpoint (intent continue), or settle an uncertain write by only observing (intent reconcile). Take the revision and checkpointId from workflow_get. Never repeats an uncertain write. Requires authToken.",
+                json!({ "type": "object", "properties": {
                     "runId": { "type": "string", "minLength": 1 },
                     "expectedRevision": { "type": "integer", "minimum": 0 },
                     "checkpointId": { "type": "string", "minLength": 1 },
                     "intent": { "type": "string", "enum": ["continue", "reconcile"] },
-                    "authToken": { "type": "string" }
+                    "authToken": token
                 }, "required": ["runId", "expectedRevision", "checkpointId", "intent"] })
             ),
             tool_def("workflow_capabilities",
-                "Inspect actual app workflow support, authorization availability, supported operations/conditions, and recovery guarantees before submission.",
-                json!({ "type": "object", "additionalProperties": false, "properties": {
-                    "windowId": { "type": "string" }
+                "What this app's workflow executor supports: operations, conditions, recovery guarantees, and whether authorization is set up. Read it before the first workflow_run.",
+                json!({ "type": "object", "properties": { "windowId": { "type": "string" } } })
+            ),
+            tool_def("app_identity",
+                "Identify the running app instance and its project. A restarted app is a new instance; handles from the old one are void. Needs authToken if the app has a token.",
+                json!({ "type": "object", "properties": { "authToken": token } })
+            ),
+            tool_def("runtime_health",
+                "Check the connection, the page bridge and the page runtime within a time limit. Never repairs, reloads or repeats anything. Needs authToken if the app has a token.",
+                json!({ "type": "object", "properties": {
+                    "depth": { "type": "string", "enum": ["transport", "bridge", "runtime"], "default": "runtime", "description": "How far to check" },
+                    "timeoutMs": { "type": "integer", "minimum": 100, "maximum": 10000, "default": 2000 },
+                    "windowId": window,
+                    "authToken": token
                 } })
             ),
-            tool_def("app_identity", "Read authenticated application-instance and canonical workspace identity before operating. A process restart cannot assume previous handles.", json!({"type":"object","additionalProperties":false,"properties":{"authToken":{"type":"string"}}})),
-            tool_def("runtime_health", "Bounded transport, bridge and runtime health diagnostics; never repairs, reloads or replays execution.", json!({"type":"object","additionalProperties":false,"properties":{"authToken":{"type":"string"},"windowId":{"type":"string","default":"main"},"depth":{"enum":["transport","bridge","runtime"],"default":"runtime"},"timeoutMs":{"type":"integer","minimum":100,"maximum":10000,"default":2000}}})),
-            tool_def("ipc_capture", "Manage authorized app-owned IPC capture v2 sessions. Start confirms hook readiness; stop does not stop other sessions. Invoke observations do not prove business persistence.", ipc_capture_schema()),
-            tool_def("ipc_query", "Read bounded, redacted IPC v2 event pages and pending invocation evidence from an authorized capture session.", json!({"type":"object","additionalProperties":false,"required":["captureSessionId"],"properties":{"authToken":{"type":"string"},"captureSessionId":{"type":"string","minLength":1},"cursor":{"type":"string","minLength":1,"maxLength":256,"description":"Opaque nextCursor returned by ipc_query; preserve it unchanged and use it only for the same session"},"invocationId":{"type":"string"},"phase":{"enum":["started","succeeded","failed"]},"limit":{"type":"integer","minimum":1,"maximum":500,"default":100},"maxBytes":{"type":"integer","minimum":1024,"maximum":65536,"default":32768}}})),
+            tool_def("ipc_capture",
+                "Record invoke() calls in a capture session of your own. action start takes windowId and options, and returns once the page hook is ready; status and stop take only the captureSessionId. Other sessions go on. A completed call does not prove that anything was saved. Needs authToken if the app has a token.",
+                json!({ "type": "object", "properties": {
+                    "action": { "type": "string", "enum": ["start", "status", "stop"] },
+                    "captureSessionId": { "type": "string", "minLength": 1, "description": "Required for status and stop" },
+                    "windowId": { "type": "string", "default": "main", "description": "start only" },
+                    "options": { "type": "object", "description": "start only. A preview needs the app's permission", "additionalProperties": false, "properties": {
+                        "resultPolicy": { "type": "string", "enum": ["metadata", "preview"], "default": "metadata" },
+                        "argumentPolicy": { "type": "string", "enum": ["metadata", "preview"], "default": "metadata" },
+                        "followPages": { "type": "boolean", "default": false },
+                        "commands": { "type": "array", "items": { "type": "string" } }
+                    } },
+                    "authToken": token
+                }, "required": ["action"] })
+            ),
+            tool_def("ipc_query",
+                "Read the redacted events and pending invocations of an ipc_capture session, page by page. Needs authToken if the app has a token.",
+                json!({ "type": "object", "properties": {
+                    "captureSessionId": { "type": "string", "minLength": 1 },
+                    "cursor": { "type": "string", "minLength": 1, "maxLength": 256, "description": "nextCursor of the same session, unchanged" },
+                    "invocationId": { "type": "string" },
+                    "phase": { "type": "string", "enum": ["started", "succeeded", "failed"] },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500, "default": 100 },
+                    "maxBytes": { "type": "integer", "minimum": 1024, "maximum": 65536, "default": 32768 },
+                    "authToken": token
+                }, "required": ["captureSessionId"] })
+            ),
             tool_def("webview_execute_js",
-                "Execute JavaScript in the Tauri webview and return the JSON-serialized result. Accepts an expression, a statement list (its last expression is the result, e.g. \"const a = 1; a + 1\"), or an async function body using return/await. A promise still pending at timeoutMs with no IPC/network effect observed fails with execution_timeout and releases the lease. A script that may have dispatched effects, or a blocked page that never answers, leaves the outcome unknown and quarantines UI/backend scopes until the page settles late without effects or `resources` action=release is called.",
+                "Run JavaScript in the page and return its JSON result. Takes an expression, statements (the last expression is the result, e.g. \"const a = 1; a + 1\") or an async function body with return and await. A promise still pending at timeoutMs fails with execution_timeout. If the script may have changed something by then, or the page never answers, the outcome is unknown and the window and the backend are quarantined; see resources.",
                 json!({ "type": "object", "properties": {
                     "script": { "type": "string", "minLength": 1 },
-                    "windowId": { "type": "string" },
-                    "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 600000, "default": 30000, "description": "Page-side deadline in milliseconds" },
-                    "readOnly": { "type": "boolean", "default": false, "description": "Assert the script only reads (no writes, IPC or mutating requests): a timeout or lost reply then quarantines nothing" }
+                    "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 600000, "default": 30000 },
+                    "readOnly": { "type": "boolean", "default": false, "description": "You assert that the script only reads (no writes, IPC or mutating requests), so a lost reply quarantines nothing" },
+                    "windowId": window
                 }, "required": ["script"] })
             ),
             tool_def("resources",
-                "List or release resource quarantines. An operation whose outcome is unknown (for example a timed-out eval) quarantines its scopes and later calls fail with resource_busy naming its requestId. A late page result with no effects lifts it automatically; otherwise check the app and release by requestId or all=true.",
-                json!({ "type": "object", "additionalProperties": false, "properties": {
+                "List running operations and quarantines, or release a quarantine. A call whose outcome is unknown quarantines what it may still be changing, such as its window or the backend: reads go on, other calls fail with resource_busy, which names the requestId. A quarantine ends when the page answers after all, or after a minute. To end it sooner, first check the app, then release it.",
+                json!({ "type": "object", "properties": {
                     "action": { "type": "string", "enum": ["list", "release"], "default": "list" },
-                    "requestId": { "type": "string", "minLength": 1, "description": "Quarantine requestId (or id) to release" },
+                    "requestId": { "type": "string", "minLength": 1, "description": "The quarantine to release" },
                     "all": { "type": "boolean", "description": "Release every quarantine" }
                 } })
             ),
             tool_def("bridge_status",
-                "Show internal JS bridge clients, pending evals, and fallback availability",
+                "Which pages are connected to the plugin, their pending evaluations, and the available fallbacks.",
                 json!({ "type": "object", "properties": {} })
             ),
             tool_def("webview_screenshot",
-                "Capture a WebView or window with explicit source metadata. Rich source/target/redaction fields require inspection authorization. Explicit source never silently falls back.",
+                "Take a picture of a window or of one element. The result says if the image became a JPEG or was scaled down to fit into maxBytes. target, source, includeImage, bringToFront and timeoutMs need authToken if the app has a token.",
                 screenshot_schema()
             ),
             tool_def("webview_dom_snapshot",
-                "Get structured DOM snapshot. Mode 'ai' (default) includes ref IDs for interaction, React component names, and stitches portals. Mode 'accessibility' shows ARIA roles/names. Mode 'structure' shows tags/classes. Full-document ai/accessibility snapshots also detect open overlays (modals, floating windows, dialogs, docks): a '# overlays:' header line and meta.overlays[] report each one's id, title, z-order, focused/modal state, and a CSS selector for rescoping; under a token budget, overlay sections render inline first so open modals never spill.",
+                "Read the page as a compact text tree. Mode ai shows roles, names and @eN refs for the other tools, but no plain text such as paragraphs and messages; accessibility shows that text too, up to 200 characters each, but no refs; structure shows tags and classes. Full ai and accessibility snapshots also list open overlays (modals, dialogs, docks) in an '# overlays:' header and in meta.overlays[], with a selector for a snapshot of each.",
                 json!({ "type": "object", "properties": {
                     "mode": { "type": "string", "enum": ["ai", "accessibility", "structure"], "default": "ai" },
-                    "selector": { "type": "string", "description": "CSS selector to scope snapshot to a subtree" },
-                    "maxDepth": { "type": "number", "description": "Maximum tree depth (0 = unlimited)" },
-                    "maxElements": { "type": "number", "description": "Maximum elements to include (0 = unlimited)" },
-                    "reactEnrich": { "type": "boolean", "description": "Include React component names (default: true)" },
-                    "followPortals": { "type": "boolean", "description": "Stitch portals to their triggers (default: true)" },
-                    "shadowDom": { "type": "boolean", "description": "Traverse shadow DOM (default: false)" },
-                    "maxTokens": { "type": "number", "description": "Token budget for inline result (default 4000, 0 for unlimited). Over budget, subtrees spill to files listed in meta.subtreeFiles[].path; webview_search_snapshot still searches the full merged tree" },
-                    "noSplit": { "type": "boolean", "description": "Disable snapshot subtree splitting and return the full inline snapshot" },
-                    "windowId": { "type": "string" }
+                    "selector": { "type": "string", "description": "Only the subtree of this CSS selector" },
+                    "maxTokens": { "type": "integer", "minimum": 0, "default": 4000, "description": "Budget for the inline text, 0 = unlimited. The rest goes to files (meta.subtreeFiles[].path), open overlays last; webview_search_snapshot searches all of it" },
+                    "noSplit": { "type": "boolean", "default": false, "description": "Same as maxTokens 0" },
+                    "includeRefs": { "type": "boolean", "default": false, "description": "Also return the table behind the refs. Refs work without it" },
+                    "maxDepth": { "type": "integer", "minimum": 0, "description": "0 = unlimited" },
+                    "maxElements": { "type": "integer", "minimum": 0, "description": "0 = unlimited" },
+                    "timeBudgetMs": { "type": "integer", "minimum": 1, "maximum": 10000, "default": 1000, "description": "How long the page may walk its DOM" },
+                    "reactEnrich": { "type": "boolean", "default": true, "description": "Add React component names" },
+                    "followPortals": { "type": "boolean", "default": true, "description": "Join portals to their triggers" },
+                    "shadowDom": { "type": "boolean", "default": false },
+                    "windowId": window
                 } })
             ),
             tool_def("get_cached_dom",
-                "Get cached DOM snapshot pushed from frontend via invoke(). Faster and more LLM-friendly than webview_dom_snapshot, but may be stale -- use webview_dom_snapshot when current state matters.",
-                json!({ "type": "object", "properties": { "windowId": { "type": "string" } } })
+                "Return the page's text and last snapshot from the app's memory. The page is read again if it may have changed since. Use webview_dom_snapshot to choose what to act on.",
+                json!({ "type": "object", "properties": {
+                    "maxChars": { "type": "integer", "minimum": 1, "default": 20000, "description": "Longest text or HTML to return; full lengths are reported" },
+                    "includeHtml": { "type": "boolean", "default": false, "description": "Also return the page's HTML" },
+                    "windowId": window
+                } })
             ),
             tool_def("webview_find_element",
-                "Find elements by CSS, XPath, text, or regex pattern",
+                "Find elements by CSS, XPath, text or regex. Returns the innermost matches with their refs, and the total count.",
                 json!({ "type": "object", "properties": {
-                    "selector": { "type": "string" },
-                    "strategy": { "type": "string", "enum": ["css", "xpath", "text", "regex"] },
-                    "target": { "type": "string", "enum": ["text", "class", "id", "attr", "all"], "description": "What regex matches against (regex strategy only)" },
-                    "windowId": { "type": "string" }
+                    "selector": { "type": "string", "minLength": 1, "description": "What to look for, in the form strategy names" },
+                    "strategy": { "type": "string", "enum": ["css", "xpath", "text", "regex"], "default": "css" },
+                    "target": { "type": "string", "enum": ["text", "class", "id", "attr", "all"], "default": "text", "description": "What a regex is matched against" },
+                    "limit": { "type": "integer", "minimum": 1, "default": 20 },
+                    "windowId": window
                 }, "required": ["selector"] })
             ),
             tool_def("webview_get_styles",
-                "Get computed CSS styles for an element",
+                "Computed CSS of an element.",
                 json!({ "type": "object", "properties": {
-                    "selector": { "type": "string" },
-                    "properties": { "type": "array", "items": { "type": "string" } },
-                    "windowId": { "type": "string" }
+                    "selector": { "type": "string", "minLength": 1, "description": "CSS selector or ref (@e3)" },
+                    "properties": { "type": "array", "items": { "type": "string" }, "description": "Only these; without it the answer has every property" },
+                    "windowId": window
                 }, "required": ["selector"] })
             ),
             tool_def("webview_interact",
-                "Perform gestures on elements. drag simulates drag-and-drop (pointer-based or HTML5 DnD with auto-detection); hover fires full pointer+mouse event sequence; hover-off fires leave events to dismiss dropdowns/tooltips",
+                "Act on an element with the mouse, or scroll, check or select. If several elements match, the first visible one is used, with a warning. hover sends the full pointer and mouse sequence, hover-off the leave events that close dropdowns and tooltips; drag simulates pointer or HTML5 drag and drop.",
                 json!({ "type": "object", "properties": {
-                    "action": { "type": "string", "enum": ["click", "double-click", "dblclick", "focus", "scroll", "hover", "hover-off", "drag"] },
-                    "selector": { "type": "string", "description": "Source element (CSS selector, XPath, or text)" },
-                    "strategy": { "type": "string", "enum": ["css", "xpath", "text"] },
-                    "x": { "type": "number", "description": "Source x coordinate (alternative to selector)" },
-                    "y": { "type": "number", "description": "Source y coordinate (alternative to selector)" },
-                    "direction": { "type": "string", "enum": ["up", "down", "left", "right"] },
-                    "distance": { "type": "number" },
-                    "targetSelector": { "type": "string", "description": "Drag target element (CSS selector). Required for drag." },
-                    "targetX": { "type": "number", "description": "Drag target x coordinate (alternative to targetSelector)" },
-                    "targetY": { "type": "number", "description": "Drag target y coordinate (alternative to targetSelector)" },
-                    "steps": { "type": "number", "description": "Number of intermediate move events for drag (default 10)" },
-                    "durationMs": { "type": "number", "description": "Total drag duration in ms (default 300)" },
-                    "dragStrategy": { "type": "string", "enum": ["auto", "pointer", "html5dnd"], "description": "Drag strategy: auto detects from element draggable attribute (default auto)" },
-                    "windowId": { "type": "string" }
+                    "action": { "type": "string", "enum": ["click", "double-click", "dblclick", "hover", "hover-off", "focus", "scroll", "scroll-into-view", "check", "uncheck", "select", "drag"] },
+                    "selector": { "type": "string", "description": "CSS selector or ref (@e3); XPath or text with that strategy" },
+                    "strategy": { "type": "string", "enum": ["css", "xpath", "text"], "default": "css" },
+                    "x": { "type": "number", "description": "With y, instead of selector" },
+                    "y": { "type": "number" },
+                    "value": { "type": "string", "description": "select: the option's value or label" },
+                    "direction": { "type": "string", "enum": ["up", "down", "left", "right"], "default": "down", "description": "scroll" },
+                    "distance": { "type": "number", "default": 300, "description": "scroll: pixels" },
+                    "targetSelector": { "type": "string", "description": "drag: where to drop" },
+                    "targetX": { "type": "number", "description": "drag: with targetY, instead of targetSelector" },
+                    "targetY": { "type": "number" },
+                    "steps": { "type": "integer", "minimum": 1, "default": 10, "description": "drag: moves on the way" },
+                    "durationMs": { "type": "integer", "minimum": 0, "default": 300, "description": "drag" },
+                    "dragStrategy": { "type": "string", "enum": ["auto", "pointer", "html5dnd"], "default": "auto", "description": "drag: auto looks at the element's draggable attribute" },
+                    "windowId": window
                 }, "required": ["action"] })
             ),
             tool_def("webview_keyboard",
-                "Type text (action: type), replace a field's value (action: fill, needs selector) or press a key (action: press: a character or a named key such as Enter, Tab, Escape, Backspace, Delete, ArrowDown, F5, optionally as a combo like Meta+z or Control+Shift+Z). With selector (CSS or snapshot ref) the target is focused first and focus-driven editors such as Monaco are typed into once focus settles; without it keys go to the focused element. Key events carry key, code, keyCode and which. When no handler takes Backspace, Delete, undo/redo or select-all in an editable field, the editing default is performed (reported as defaultAction). Unknown keys fail with invalid_key before anything is dispatched",
+                "Type text, fill (replace a field's value; needs selector) or press a key: a character, a named key such as Enter, Tab, Escape, Backspace, Delete, ArrowDown or F5, or a combo like Meta+z or Control+Shift+Z. With selector the target is focused first, also in editors such as Monaco; without it keys go to the focused element. If the page does not handle Backspace, Delete, undo, redo or select-all in an editable field, the default edit is applied and reported as defaultAction. An unknown key fails with invalid_key before anything is sent.",
                 json!({ "type": "object", "properties": {
                     "action": { "type": "string", "enum": ["type", "press", "fill"] },
-                    "selector": { "type": "string", "description": "CSS selector or snapshot ref (@e3) to focus first; required for fill" },
-                    "text": { "type": "string" },
-                    "key": { "type": "string" },
+                    "selector": { "type": "string", "description": "CSS selector or ref (@e3)" },
+                    "text": { "type": "string", "description": "type, fill" },
+                    "key": { "type": "string", "description": "press" },
                     "modifiers": { "type": "array", "items": { "type": "string", "enum": ["ctrl", "shift", "alt", "meta"] } },
-                    "windowId": { "type": "string" }
+                    "windowId": window
                 }, "required": ["action"] })
             ),
             tool_def("webview_wait_for",
-                "Wait for element selectors, text, URL glob, load state, or a JavaScript condition",
+                "Wait until all the given conditions hold: an element's state, a text, a URL, the load state or a JavaScript expression. Fails with condition_timeout.",
                 json!({ "type": "object", "properties": {
                     "selector": { "type": "string" },
-                    "strategy": { "type": "string", "enum": ["css", "xpath", "text"] },
+                    "strategy": { "type": "string", "enum": ["css", "xpath", "text"], "default": "css" },
+                    "state": { "type": "string", "enum": ["attached", "detached", "visible", "hidden", "enabled", "editable"], "default": "attached", "description": "State of the selector's element" },
                     "text": { "type": "string" },
-                    "url": { "type": "string", "description": "Glob pattern matched against location.href" },
-                    "loadState": { "type": "string", "enum": ["domcontentloaded", "load", "networkidle"] },
-                    "fn": { "type": "string", "description": "JavaScript expression/function/body evaluated in page context until truthy, e.g. \"window.appReady === true\"" },
-                    "state": { "type": "string", "enum": ["attached", "detached", "visible", "hidden"], "description": "Selector state to wait for" },
-                    "timeout": { "type": "number" },
-                    "windowId": { "type": "string" }
+                    "url": { "type": "string", "description": "Glob matched against location.href" },
+                    "loadState": { "type": "string", "enum": ["domcontentloaded", "load"] },
+                    "fn": { "type": "string", "description": "Expression, function or body to become truthy, e.g. \"window.appReady === true\"" },
+                    "timeout": { "type": "integer", "minimum": 0, "default": 5000, "description": "ms" },
+                    "windowId": window
                 } })
             ),
             tool_def("webview_locator",
-                "Find by semantic locator (role/text/label/placeholder/alt/title/testid/name) and optionally act on the match. Actions fill/type require value; click/hover/focus/check/uncheck/text ignore it",
+                "Find an element by its role, text, label, placeholder, alt, title, testId and name (all given ones must match) and optionally act on it.",
                 json!({ "type": "object", "properties": {
                     "role": { "type": "string" },
+                    "name": { "type": "string", "description": "Accessible name" },
                     "text": { "type": "string" },
                     "label": { "type": "string" },
                     "placeholder": { "type": "string" },
                     "alt": { "type": "string" },
                     "title": { "type": "string" },
                     "testId": { "type": "string" },
-                    "name": { "type": "string", "description": "Accessible name; alone it matches exposed elements by name, with other filters it narrows them" },
-                    "exact": { "type": "boolean" },
+                    "exact": { "type": "boolean", "default": false, "description": "Whole text instead of a case-insensitive part" },
                     "first": { "type": "boolean" },
                     "last": { "type": "boolean" },
-                    "nth": { "type": "number" },
-                    "action": { "type": "string", "enum": ["click", "fill", "type", "hover", "focus", "check", "uncheck", "text"] },
-                    "value": { "type": "string", "description": "Value for fill/type" },
-                    "windowId": { "type": "string" }
+                    "nth": { "type": "integer", "minimum": 0 },
+                    "action": { "type": "string", "enum": ["click", "double-click", "hover", "focus", "fill", "type", "select", "check", "uncheck", "scroll-into-view", "text"] },
+                    "value": { "type": "string", "description": "Required for fill, type and select (the option's value or label)" },
+                    "windowId": window
                 } })
             ),
             tool_def("webview_get_pointed_element",
-                "Get metadata for the element the user Alt+Shift+Clicked",
-                json!({ "type": "object", "properties": { "windowId": { "type": "string" } } })
+                "The element the user last clicked with Alt+Shift.",
+                json!({ "type": "object", "properties": { "windowId": window } })
             ),
             tool_def("webview_select_element",
-                "Actively select an element without connector business-action dispatch. Omitted action starts and waits up to 10 seconds; start/get/cancel share the app-owned handle. Requires authToken. Selection, screenshot and cleanup have independent status; use get after a lost response, never resend with a new requestKey.",
+                "Let the user click an element of the app, without triggering the app's own click, and return it. Without action it starts a selection and waits up to 10 s; start, get and cancel use the same pickerId. After a lost reply use get, or start with the same requestKey; never send a new requestKey for it. Selection, screenshot and cleanup have separate statuses. Needs authToken if the app has a token.",
                 connector_client::inspection::picker_schema()
             ),
             tool_def("manage_window",
-                "List windows, get window info, resize a window, or focus it. resize requires width and height. focus natively unminimizes, shows and focuses the window (no webview needed), so a hidden page that fails captures with window_not_visible or render_frame_timeout renders again; a locked screen must still be unlocked",
+                "List the windows, or show, resize or focus one. focus also unminimizes and shows it, so a hidden page that failed with window_not_visible or render_frame_timeout renders again; a locked screen must still be unlocked.",
                 json!({ "type": "object", "properties": {
                     "action": { "type": "string", "enum": ["list", "info", "resize", "focus"] },
-                    "windowId": { "type": "string" },
-                    "width": { "type": "number" },
-                    "height": { "type": "number" }
+                    "width": { "type": "integer", "minimum": 1, "description": "Required for resize" },
+                    "height": { "type": "integer", "minimum": 1, "description": "Required for resize" },
+                    "windowId": window
                 }, "required": ["action"] })
             ),
             tool_def("ipc_get_backend_state",
-                "Get Tauri app metadata, version, environment, and window info",
+                "Name, identifier and version of the app, its Tauri version, platform and windows.",
                 json!({ "type": "object", "properties": {} })
             ),
             tool_def("ipc_execute_command",
-                "Execute any app-defined Tauri IPC command via invoke(). Discover command names with ipc_monitor + ipc_get_captured; unknown commands return an error",
+                "Call one of the app's Tauri commands through invoke(). ipc_monitor and ipc_get_captured show which ones it uses; an unknown command is an error.",
                 json!({ "type": "object", "properties": {
-                    "command": { "type": "string" },
-                    "args": { "type": "object" }
+                    "command": { "type": "string", "minLength": 1 },
+                    "args": { "type": "object" },
+                    "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 600000, "default": 15000 },
+                    "windowId": window
                 }, "required": ["command"] })
             ),
             tool_def("ipc_monitor",
-                "Start or stop IPC monitoring in a selected window; returns desired/applied installation status",
+                "Start or stop recording a window's invoke() calls. Says whether the hook is really installed.",
                 json!({ "type": "object", "properties": {
                     "action": { "type": "string", "enum": ["start", "stop"] },
-                    "windowId": { "type": "string" }
+                    "windowId": window
                 }, "required": ["action"] })
             ),
             tool_def("ipc_get_captured",
-                "Retrieve captured IPC traffic. Supports regex pattern and timestamp filtering.",
+                "The invoke() calls recorded by ipc_monitor.",
                 json!({ "type": "object", "properties": {
-                    "filter": { "type": "string", "description": "Substring match on command name" },
-                    "pattern": { "type": "string", "description": "Regex on full entry (overrides filter)" },
-                    "limit": { "type": "number" },
-                    "since": { "type": "number", "description": "Only entries after this epoch ms" }
+                    "filter": { "type": "string", "description": "Text anywhere in the entry, ignoring case" },
+                    "pattern": { "type": "string", "description": "Regex on the whole entry; overrides filter" },
+                    "limit": limit,
+                    "since": since,
+                    "sinceMark": since_mark
                 } })
             ),
             tool_def("ipc_emit_event",
-                "Emit a custom Tauri event app-wide (listeners in all windows receive it) for testing event handlers",
+                "Emit a Tauri event to the whole app, so listeners in every window get it.",
                 json!({ "type": "object", "properties": {
-                    "eventName": { "type": "string" },
+                    "eventName": { "type": "string", "minLength": 1 },
                     "payload": {}
                 }, "required": ["eventName"] })
             ),
             tool_def("read_logs",
-                "Read console logs. Supports level filtering (error,warn) and regex patterns on messages.",
+                "Read a window's console output.",
                 json!({ "type": "object", "properties": {
-                    "lines": { "type": "number", "description": "Max entries to return (default 50)" },
-                    "filter": { "type": "string", "description": "Substring match on message (backward compat)" },
-                    "pattern": { "type": "string", "description": "Regex pattern on message (overrides filter)" },
-                    "level": { "type": "string", "description": "Filter by level: error, warn, info, log, debug. Comma-separated." },
-                    "windowId": { "type": "string" }
+                    "lines": { "type": "integer", "minimum": 1, "default": 50 },
+                    "level": { "type": "string", "description": "error, warn, info, log, debug; comma-separated" },
+                    "filter": { "type": "string", "description": "Text anywhere in the entry, ignoring case" },
+                    "pattern": { "type": "string", "description": "Regex on the whole entry; overrides filter" },
+                    "sinceMark": since_mark,
+                    "windowId": window
                 } })
             ),
             tool_def("get_setup_instructions",
-                "Get setup instructions for integrating tauri-plugin-connector into a Tauri app",
+                "How to add tauri-plugin-connector to a Tauri app. Works without a running app.",
                 json!({ "type": "object", "properties": {} })
             ),
             tool_def("list_devices",
-                "List running Tauri app instances the connector can reach. When the MCP server is embedded in the app, reports that the running app is reachable.",
+                "The running apps this server can reach.",
                 json!({ "type": "object", "properties": {} })
             ),
             tool_def("clear_logs",
-                "Clear log files. Specify source: console, ipc, events, runtime, or all.",
+                "Empty the log files.",
                 json!({ "type": "object", "properties": {
                     "source": { "type": "string", "enum": ["console", "ipc", "events", "runtime", "all"], "default": "all" }
                 } })
             ),
             tool_def("read_log_file",
-                "Read historical log files (persisted across app restarts). Supports regex and timestamp filtering.",
+                "Read a log of this run, or of the previous one, e.g. after a crash.",
                 json!({ "type": "object", "properties": {
                     "source": { "type": "string", "enum": ["console", "ipc", "events", "runtime"] },
-                    "lines": { "type": "number", "description": "Max entries from tail (default 100)" },
-                    "level": { "type": "string", "description": "Level filter (console only)" },
-                    "pattern": { "type": "string", "description": "Regex on serialized entry" },
-                    "since": { "type": "number", "description": "Epoch ms floor" },
-                    "windowId": { "type": "string" }
+                    "previous": { "type": "boolean", "default": false, "description": "Read the previous run's log" },
+                    "lines": { "type": "integer", "minimum": 1, "default": 100 },
+                    "level": { "type": "string", "description": "As for read_logs; console and runtime only" },
+                    "pattern": { "type": "string", "description": "Regex on the whole entry" },
+                    "since": since,
+                    "sinceMark": since_mark,
+                    "windowId": { "type": "string", "description": "Default: every window" }
                 }, "required": ["source"] })
             ),
             tool_def("ipc_listen",
-                "Listen for Tauri events. Start captures events to events.log, stop removes all listeners.",
+                "Start or stop recording Tauri events.",
                 json!({ "type": "object", "properties": {
                     "action": { "type": "string", "enum": ["start", "stop"] },
-                    "events": { "type": "array", "items": { "type": "string" }, "description": "Event names to listen for" }
+                    "events": { "type": "array", "items": { "type": "string" }, "description": "Event names; required for start. Default for stop: all" },
+                    "windowId": { "type": "string", "description": "Only this window's events. Default: the whole app" }
                 }, "required": ["action"] })
             ),
             tool_def("event_get_captured",
-                "Retrieve captured Tauri events from events.log. Filter by event name, regex, or timestamp.",
+                "The Tauri events recorded by ipc_listen.",
                 json!({ "type": "object", "properties": {
-                    "event": { "type": "string", "description": "Filter by event name (exact)" },
-                    "pattern": { "type": "string", "description": "Regex on full entry" },
-                    "limit": { "type": "number" },
-                    "since": { "type": "number", "description": "Epoch ms floor" }
+                    "event": { "type": "string", "description": "Exact event name" },
+                    "pattern": { "type": "string", "description": "Regex on the whole entry" },
+                    "limit": limit,
+                    "since": since,
+                    "sinceMark": since_mark
                 } })
             ),
             tool_def("runtime_get_captured",
-                "Retrieve captured frontend runtime failures: window errors, unhandled rejections, network failures, navigation, and resource errors.",
+                "Failures recorded in the page: window errors, unhandled rejections, failed requests, navigation and resource errors.",
                 json!({ "type": "object", "properties": {
-                    "kind": { "type": "string", "description": "Filter by kind: window_error, unhandledrejection, network, navigation, resource_error" },
-                    "level": { "type": "string", "description": "Filter by level: error, warn, info. Comma-separated." },
-                    "pattern": { "type": "string", "description": "Regex on full entry" },
-                    "since": { "type": "number", "description": "Epoch ms floor" },
-                    "sinceMark": { "type": "string" },
-                    "limit": { "type": "number" },
-                    "windowId": { "type": "string" }
+                    "kind": { "type": "string", "description": "window_error, unhandledrejection, network, navigation, resource_error; comma-separated" },
+                    "level": { "type": "string", "description": "error, warn, info; comma-separated" },
+                    "pattern": { "type": "string", "description": "Regex on the whole entry" },
+                    "limit": limit,
+                    "since": since,
+                    "sinceMark": since_mark,
+                    "windowId": { "type": "string", "description": "Default: every window" }
                 } })
             ),
             tool_def("runtime_clear",
-                "Clear captured frontend runtime entries.",
+                "Empty the log that runtime_get_captured reads.",
                 json!({ "type": "object", "properties": {} })
             ),
             tool_def("artifact_list",
-                "List connector artifacts from the manifest registry.",
+                "List saved artifacts, such as screenshots.",
                 json!({ "type": "object", "properties": {
-                    "authToken":{"type":"string","description":"Select authenticated protected artifact storage; never reads private paths through legacy storage"},
-                    "kind": { "type": "string", "description": "Filter by artifact kind, e.g. \"screenshot\"" },
-                    "limit": { "type": "number" }
+                    "kind": { "type": "string", "description": "e.g. screenshot" },
+                    "limit": limit,
+                    "authToken": { "type": "string", "description": "List the pictures in the app's memory instead" }
                 } })
             ),
             tool_def("artifact_read",
-                "Read an artifact by artifactId or path.",
+                "Read an artifact; an image comes as an image.",
                 json!({ "type": "object", "properties": {
-                    "authToken":{"type":"string","description":"Select authenticated protected artifact storage; never reads private paths through legacy storage"},
-                    "artifact": { "type": "string" },
-                    "artifactId": { "type": "string" },
-                    "includeImage":{"type":"boolean","default":true}
-                } })
+                    "artifact": { "type": "string", "minLength": 1, "description": "artifactId or path" },
+                    "includeImage": { "type": "boolean", "default": true },
+                    "authToken": { "type": "string", "description": "For pictures in the app's memory, if the app has a token" }
+                }, "required": ["artifact"] })
             ),
             tool_def("artifact_compare",
-                "Compare two screenshot artifacts or paths via raw byte diff (not perceptual). Returns pixelsDifferent, percentDifferent (0-1), and passed = percentDifferent <= threshold. Refuses same-path comparisons.",
+                "Compare two screenshots. Returns pixelsDifferent, percentDifferent (0 to 1) and passed, which is percentDifferent <= threshold. Refuses the same path twice.",
                 json!({ "type": "object", "properties": {
-                    "authToken":{"type":"string","description":"Select authenticated protected artifact storage; never reads private paths through legacy storage"},
-                    "baselineId":{"type":"string"},
-                    "currentId":{"type":"string"},
-                    "before": { "type": "string" },
-                    "after": { "type": "string" },
-                    "threshold": { "type": "number", "description": "Max allowed differing-byte fraction, 0-1 (default 0)" }
-                }, "anyOf":[{"required":["before","after"]},{"required":["baselineId","currentId"]}] })
+                    "before": { "type": "string", "minLength": 1, "description": "artifactId or path" },
+                    "after": { "type": "string", "minLength": 1, "description": "artifactId or path" },
+                    "threshold": { "type": "number", "minimum": 0, "maximum": 1, "default": 0 },
+                    "authToken": { "type": "string", "description": "For pictures in the app's memory, if the app has a token" }
+                }, "required": ["before", "after"] })
             ),
             tool_def("artifact_prune",
-                "Prune old artifact manifest entries, keeping the newest entries. Deletes pruned files from disk unless deleteFiles is false.",
+                "Forget old artifacts and keep the newest.",
                 json!({ "type": "object", "properties": {
-                    "authToken":{"type":"string","description":"Select authenticated protected artifact storage; never reads private paths through legacy storage"},
-                    "keep": { "type": "number", "description": "Newest matching entries to keep (default 50)" },
-                    "kind": { "type": "string", "description": "Only prune this kind; other kinds are untouched" },
-                    "deleteFiles": { "type": "boolean", "description": "Also delete files from disk (default true)" }
+                    "keep": { "type": "integer", "minimum": 0, "default": 50, "description": "How many of the newest to keep" },
+                    "kind": { "type": "string", "description": "Prune only this kind" },
+                    "deleteFiles": { "type": "boolean", "default": true, "description": "Also delete their files" },
+                    "authToken": { "type": "string", "description": "Prune the pictures in the app's memory instead" }
                 } })
             ),
             tool_def("debug_mark",
-                "Create a timestamp mark for later log/ipc/event/runtime filtering.",
-                json!({ "type": "object", "properties": {
-                    "label": { "type": "string" }
-                } })
+                "Set a mark in time. Its markId is the sinceMark of the tools that read logs, IPC calls, events and runtime failures.",
+                json!({ "type": "object", "properties": { "label": { "type": "string" } } })
             ),
             tool_def("debug_snapshot",
-                "Collect a bundled debug context: bridge/app state, DOM, screenshot, logs, IPC, events, and runtime captures.",
+                "The app and bridge state in one call, with the parts you include: DOM, screenshot, logs, IPC calls, events, runtime failures.",
                 json!({ "type": "object", "properties": {
-                    "windowId": { "type": "string" },
-                    "includeDom": { "type": "boolean" },
-                    "includeScreenshot": { "type": "boolean" },
-                    "includeLogs": { "type": "boolean" },
-                    "includeIpc": { "type": "boolean" },
-                    "includeEvents": { "type": "boolean" },
-                    "includeRuntime": { "type": "boolean" },
-                    "since": { "type": "number" },
-                    "sinceMark": { "type": "string" },
-                    "maxTokens": { "type": "number" },
-                    "screenshotNameHint": { "type": "string" }
+                    "includeDom": { "type": "boolean", "default": true },
+                    "includeScreenshot": { "type": "boolean", "default": false },
+                    "includeLogs": { "type": "boolean", "default": true },
+                    "includeIpc": { "type": "boolean", "default": false },
+                    "includeEvents": { "type": "boolean", "default": false },
+                    "includeRuntime": { "type": "boolean", "default": true },
+                    "since": since,
+                    "sinceMark": since_mark,
+                    "maxTokens": { "type": "integer", "minimum": 0, "default": 4000, "description": "As for webview_dom_snapshot" },
+                    "screenshotNameHint": { "type": "string" },
+                    "windowId": window
                 } })
             ),
             tool_def("webview_act_and_verify",
-                "Perform an action, wait for text/selector, and collect fresh debug evidence in one call.",
+                "Act on an element, wait for a text or an element, and return what was logged since the action.",
                 json!({ "type": "object", "properties": {
                     "action": { "type": "string", "enum": ["click", "fill", "type", "press", "drag", "hover"] },
-                    "selector": { "type": "string" },
-                    "text": { "type": "string" },
-                    "key": { "type": "string" },
-                    "targetSelector": { "type": "string" },
+                    "selector": { "type": "string", "description": "CSS selector or ref (@e3)" },
+                    "text": { "type": "string", "description": "fill, type" },
+                    "key": { "type": "string", "description": "press" },
+                    "targetSelector": { "type": "string", "description": "drag: where to drop" },
                     "waitForSelector": { "type": "string" },
                     "waitForText": { "type": "string" },
-                    "timeout": { "type": "number" },
-                    "verifyDom": { "type": "boolean" },
-                    "verifyScreenshot": { "type": "boolean" },
-                    "includeLogs": { "type": "boolean" },
-                    "includeIpc": { "type": "boolean" },
-                    "includeRuntime": { "type": "boolean" },
-                    "windowId": { "type": "string" }
+                    "timeout": { "type": "integer", "minimum": 0, "default": 5000, "description": "For the wait, in ms" },
+                    "verifyDom": { "type": "boolean", "default": false, "description": "Add a snapshot" },
+                    "verifyScreenshot": { "type": "boolean", "default": false },
+                    "includeLogs": { "type": "boolean", "default": true },
+                    "includeIpc": { "type": "boolean", "default": false },
+                    "includeRuntime": { "type": "boolean", "default": true },
+                    "windowId": window
                 }, "required": ["action"] })
             ),
             tool_def("webview_search_snapshot",
-                "Search DOM snapshot with regex. Returns matched lines with context. Uses cached snapshot if fresh (<10s).",
+                "Search the DOM snapshot with a regex and return the matching lines with context. Mode ai has no plain text such as paragraphs and messages: find that with webview_find_element, strategy text or regex. Reuses a snapshot under 10 s old if the page has not changed.",
                 json!({ "type": "object", "properties": {
-                    "pattern": { "type": "string" },
-                    "context": { "type": "number", "description": "Lines of context (default 2, max 10)" },
-                    "mode": { "type": "string", "enum": ["ai", "accessibility", "structure"] },
-                    "windowId": { "type": "string" }
+                    "pattern": { "type": "string", "minLength": 1 },
+                    "context": { "type": "integer", "minimum": 0, "maximum": 10, "default": 2, "description": "Lines around a match" },
+                    "mode": { "type": "string", "enum": ["ai", "accessibility", "structure"], "default": "ai" },
+                    "fresh": { "type": "boolean", "default": false, "description": "Take a new snapshot first" },
+                    "windowId": window
                 }, "required": ["pattern"] })
             ),
             tool_def("batch_actions",
-                "Run several tool calls from one JSON spec -- sequentially, in parallel, or DAG-ordered via dependsOn -- and return per-action run logs (status, timing, result/error). The report is {ok, mode, total, succeeded, failed, skipped, startedAt, durationMs, logs[]}; 'save' also writes it to a JSON file.",
+                "Run several tool calls: in order, in parallel, or as their dependsOn allows. Returns {ok, mode, total, succeeded, failed, skipped, startedAt, durationMs, logs[]} with a status, timing and result or error per action.",
                 json!({ "type": "object", "properties": {
-                    "mode": { "type": "string", "enum": ["sequential", "parallel"], "description": "sequential (default): run in spec order; parallel: start everything at once, ordered only by dependsOn" },
-                    "stopOnError": { "type": "boolean", "description": "Stop starting new actions after the first failure (default true); unstarted actions are logged as skipped" },
-                    "maxParallel": { "type": "number", "description": "Cap on concurrently running actions (default unlimited)" },
-                    "timeoutMs": { "type": "number", "description": "Default per-action timeout in milliseconds" },
-                    "save": { "type": "string", "description": "Write the full run report as pretty JSON to this file path (absolute path recommended)" },
-                    "actions": { "type": "array", "description": "Actions to run", "items": { "type": "object", "properties": {
-                        "id": { "type": "string", "description": "Stable id that other actions reference in dependsOn" },
-                        "tool": { "type": "string", "description": "Any tool name except batch_actions and driver_session" },
-                        "args": { "type": "object", "description": "Tool arguments, same shape as a direct call" },
-                        "dependsOn": { "type": "array", "items": { "type": "string" }, "description": "Ids that must succeed before this action starts" },
-                        "timeoutMs": { "type": "number", "description": "Per-action timeout override in milliseconds" },
-                        "omitResult": { "type": "boolean", "description": "Drop the tool result from the log entry (keep status/timing) to save tokens" }
-                    }, "required": ["tool"] } }
+                    "actions": { "type": "array", "minItems": 1, "items": { "type": "object", "additionalProperties": false, "properties": {
+                        "id": { "type": "string", "description": "Name for dependsOn" },
+                        "tool": { "type": "string", "description": "Any tool but batch_actions, driver_session and workflow_*" },
+                        "args": { "type": "object", "description": "As in a direct call" },
+                        "dependsOn": { "type": "array", "items": { "type": "string" }, "description": "Ids that must succeed first" },
+                        "timeoutMs": { "type": "integer", "minimum": 1 },
+                        "omitResult": { "type": "boolean", "description": "Leave the result out of the log" }
+                    }, "required": ["tool"] } },
+                    "mode": { "type": "string", "enum": ["sequential", "parallel"], "default": "sequential", "description": "parallel starts everything that dependsOn allows" },
+                    "stopOnError": { "type": "boolean", "default": true, "description": "Skip what has not started after a failure" },
+                    "maxParallel": { "type": "integer", "minimum": 1, "description": "Default: unlimited" },
+                    "timeoutMs": { "type": "integer", "minimum": 1, "description": "For each action that sets none" },
+                    "save": { "type": "string", "description": "Also write the report to this JSON file; best an absolute path" }
                 }, "required": ["actions"] })
             ),
         ]
@@ -426,7 +493,8 @@ pub fn tool_definitions() -> serde_json::Value {
 }
 
 /// Strict public workflow schema; deeper semantic limits are enforced by the
-/// shared validator (reference order, condition depth and resolved value types).
+/// shared validator (which fields an op takes, reference order, condition depth
+/// and resolved value types).
 fn workflow_run_schema() -> serde_json::Value {
     let expr = json!({"oneOf":[
         {"type":["string","number","boolean"]},
@@ -463,53 +531,29 @@ fn workflow_run_schema() -> serde_json::Value {
             &["kind", "conditions"],
         ),
     ];
-    let common = json!({"id":{"type":"string","minLength":1},"windowId":{"type":"string","minLength":1},"timeoutMs":{"type":"integer","minimum":1,"maximum":300000},"expect":{"$ref":"#/$defs/condition"},"evidence":{"$ref":"#/$defs/evidence"}});
-    let operations = vec![
-        (
-            json!({"op":{"const":"click"},"target":{"$ref":"#/$defs/locator"}}),
-            vec!["target"],
-        ),
-        (
-            json!({"op":{"enum":["fill","type"]},"target":{"$ref":"#/$defs/locator"},"value":{"$ref":"#/$defs/expr"}}),
-            vec!["target", "value"],
-        ),
-        (
-            json!({"op":{"const":"press"},"target":{"$ref":"#/$defs/locator"},"key":{"$ref":"#/$defs/expr"}}),
-            vec!["key"],
-        ),
-        (
-            json!({"op":{"const":"wait"},"condition":{"$ref":"#/$defs/condition"}}),
-            vec!["condition"],
-        ),
-        (
-            json!({"op":{"const":"query"},"target":{"$ref":"#/$defs/locator"},"query":{"oneOf":[
-                {"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"enum":["value","text"]}}},
-                {"type":"object","additionalProperties":false,"required":["kind","name"],"properties":{"kind":{"const":"attribute"},"name":{"type":"string"}}}
-            ]}}),
-            vec!["target", "query"],
-        ),
-        (
-            json!({"op":{"const":"tool"},"tool":{"enum":["bridge_status","ipc_get_backend_state"]},"args":{"type":"object"},"bindings":{"type":"object","additionalProperties":{"$ref":"#/$defs/expr"}}}),
-            vec!["tool", "args"],
-        ),
-    ];
-    let steps: Vec<_> = operations
-        .into_iter()
-        .map(|(fields, mut required)| {
-            let mut properties = common.as_object().unwrap().clone();
-            properties.extend(fields.as_object().unwrap().clone());
-            required.extend(["id", "op"]);
-            schema_variant(json!(properties), &required)
-        })
-        .collect();
-    json!({"type":"object","additionalProperties":false,"required":["spec"],"properties":{
-        "waitMs":{"type":"integer","minimum":0,"maximum":30000,"default":1000},
-        "authToken":{"type":"string","description":"Trusted host workflow token; never put credentials in spec"},
+    // Every field once; `oneOf` adds what each op needs.
+    let step = json!({"type":"object","additionalProperties":false,"required":["id","op"],"properties":{
+        "id":{"type":"string","minLength":1},"op":{"enum":["click","fill","type","press","wait","query","tool"]},
+        "target":{"$ref":"#/$defs/locator"},"value":{"$ref":"#/$defs/expr"},"key":{"$ref":"#/$defs/expr"},"condition":{"$ref":"#/$defs/condition"},
+        "query":{"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"enum":["value","text","attribute"]},"name":{"type":"string","description":"Required for attribute"}}},
+        "tool":{"enum":["bridge_status","ipc_get_backend_state"]},"args":{"type":"object"},"bindings":{"type":"object","additionalProperties":{"$ref":"#/$defs/expr"}},
+        "windowId":{"type":"string","minLength":1},"timeoutMs":{"type":"integer","minimum":1,"maximum":300000},"expect":{"$ref":"#/$defs/condition"},"evidence":{"$ref":"#/$defs/evidence"}
+    },"oneOf":[
+        {"properties":{"op":{"const":"click"}},"required":["target"]},
+        {"properties":{"op":{"enum":["fill","type"]}},"required":["target","value"]},
+        {"properties":{"op":{"const":"press"}},"required":["key"]},
+        {"properties":{"op":{"const":"wait"}},"required":["condition"]},
+        {"properties":{"op":{"const":"query"}},"required":["target","query"]},
+        {"properties":{"op":{"const":"tool"}},"required":["tool","args"]}
+    ]});
+    json!({"type":"object","required":["spec"],"properties":{
+        "waitMs":{"type":"integer","minimum":0,"maximum":30000,"default":1000,"description":"How long this reply may wait for the run"},
+        "authToken":{"type":"string","description":"Never put it in spec"},
         "spec":{"type":"object","additionalProperties":false,"required":["schemaVersion","runKey","steps"],"properties":{
             "schemaVersion":{"const":1},"runKey":{"type":"string","minLength":1,"maxLength":1024},"mode":{"const":"strict","default":"strict"},"schedule":{"const":"sequential","default":"sequential"},
             "windowId":{"type":"string","minLength":1,"default":"main"},"inputs":{"type":"object"},"deadlineMs":{"type":"integer","minimum":1,"maximum":300000,"default":60000},
             "defaults":{"type":"object","additionalProperties":false,"properties":{"stepTimeoutMs":{"type":"integer","minimum":1,"maximum":300000,"default":10000},"locatorTimeoutMs":{"type":"integer","minimum":1,"maximum":300000,"default":3000},"pollIntervalMs":{"type":"integer","minimum":10,"maximum":1000,"default":100},"failureEvidenceGraceMs":{"type":"integer","minimum":0,"maximum":2000,"default":2000}}},
-            "evidence":{"$ref":"#/$defs/evidence"},"steps":{"type":"array","minItems":1,"maxItems":100,"items":{"oneOf":steps}},"goal":{"$ref":"#/$defs/condition"}
+            "evidence":{"$ref":"#/$defs/evidence"},"steps":{"type":"array","minItems":1,"maxItems":100,"items":step},"goal":{"$ref":"#/$defs/condition"}
         }}
     },"$defs":{"expr":expr,"locator":locator,"condition":{"oneOf":condition_variants},"evidence":evidence}})
 }
@@ -518,67 +562,65 @@ fn schema_variant(properties: serde_json::Value, required: &[&str]) -> serde_jso
     json!({"type":"object","additionalProperties":false,"required":required,"properties":properties})
 }
 
-fn tool_def(name: &str, description: &str, input_schema: serde_json::Value) -> serde_json::Value {
+/// The fields that can need `authToken` have no `default`: some clients send
+/// every default they see, and any of these fields makes an app with a token ask
+/// for it.
+fn screenshot_schema() -> serde_json::Value {
+    json!({ "type": "object", "properties": {
+        "selector": { "type": "string", "description": "Only this element: CSS selector or ref (@e3)" },
+        "target": { "$ref": "#/$defs/locator", "description": "Only this element: a semantic locator. Not together with selector" },
+        "source": { "type": "string", "enum": ["auto", "webview_native", "window_native", "dom_rendering"], "description": "Any but auto (the default) never falls back to another. window_native: not on Windows" },
+        "format": { "type": "string", "enum": ["png", "jpeg", "jpg", "webp"], "description": "Default jpeg; with target, source, includeImage, bringToFront or timeoutMs png, or jpeg if a PNG exceeds maxBytes" },
+        "quality": { "type": "integer", "minimum": 1, "maximum": 100, "default": 80 },
+        "maxWidth": { "type": "integer", "minimum": 1, "maximum": 4294967295u64 },
+        "maxBytes": { "type": "integer", "minimum": 1, "default": 3145728, "description": "An image over 3145728 bytes is left out of the result: raise this only together with save" },
+        "annotate": { "type": "boolean", "default": false, "description": "Number the elements that have refs: label [N] is @eN" },
+        "save": { "type": "boolean", "default": false, "description": "Also keep it as an artifact" },
+        "outputDir": { "type": "string" },
+        "nameHint": { "type": "string" },
+        "includeImage": { "type": "boolean", "description": "Default true" },
+        "bringToFront": { "type": "boolean", "description": "First unminimize, show and focus the window, for a page that fails with window_not_visible. A locked screen (screen_locked) must be unlocked by hand" },
+        "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 30000, "description": "Default 10000" },
+        "windowId": { "type": "string", "default": "main" },
+        "authToken": { "type": "string" }
+    }, "$defs": { "locator": { "type": "object", "additionalProperties": false, "required": ["by", "value"], "properties": {
+        "by": { "enum": ["role", "label", "testId", "css"] },
+        "value": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "scope": { "$ref": "#/$defs/locator" },
+        "entity": { "type": "object", "additionalProperties": false, "required": ["attribute", "value"], "properties": {
+            "attribute": { "type": "string", "minLength": 1 },
+            "value": { "type": "string", "minLength": 1 }
+        } }
+    } } } })
+}
+
+fn tool_def(
+    name: &str,
+    description: &str,
+    mut input_schema: serde_json::Value,
+) -> serde_json::Value {
+    // The servers refuse arguments they do not know.
+    input_schema["additionalProperties"] = json!(false);
     json!({ "name": name, "description": description, "inputSchema": input_schema })
 }
 
-/// Return the `initialize` response `instructions` string shared by both MCP servers.
-pub fn server_instructions() -> &'static str {
-    concat!(
-        "Inspect and drive the running Tauri v2 app.\n",
-        "Core loop: webview_dom_snapshot (mode 'ai') returns the UI tree with @eN refs; act via webview_interact, webview_keyboard, or webview_locator; verify via webview_wait_for, read_logs, or webview_screenshot. Refs go stale when the DOM changes -- re-snapshot after actions.\n",
-        "Big DOMs: snapshots over the token budget (default 4000) split into subtree files (meta.subtreeFiles[].path). webview_search_snapshot searches the full merged tree -- prefer it over raising maxTokens.\n",
-        "Overlays: full-page snapshots list open modals/floating windows in a '# overlays:' header and meta.overlays[] (focused first, then z-order). Rescope with webview_dom_snapshot(selector: <meta.overlays[i].selector>) to capture one modal precisely. An expected modal absent from both may be a separate window -- manage_window(action: 'list') and pass windowId.\n",
-        "Debugging shortcuts: debug_snapshot bundles state+DOM+logs+screenshot in one call; webview_act_and_verify performs an action, waits, and collects evidence.\n",
-        "Known multi-step intent: prefer workflow_capabilities then workflow_run. Execution stays in the app; use workflow_get after timeout/disconnect and workflow_resume only at an allowed checkpoint. An uncertain write must not be replayed. Legacy batching: batch_actions runs tool calls from one JSON spec (mode sequential|parallel, dependsOn for DAG order), returns per-action logs, and can save a JSON report.\n",
-        "Backend: ipc_monitor + ipc_get_captured trace invoke() calls; ipc_execute_command invokes app commands directly; ipc_listen + event_get_captured capture Tauri events; runtime_get_captured surfaces window errors, unhandled rejections, and network failures.\n",
-        "Inspection v1: app_identity verifies an authorized application instance; runtime_health reports bounded transport/bridge/runtime checks without replay. webview_select_element starts real active selection; get/cancel use its same app-owned handle, requestKey deduplicates starts, and includeImage returns already-redacted image content beside metadata.\n",
-        "IPC v2: ipc_capture start/status/stop and ipc_query share application-owned sessions. Previews require host policy; an invoke completion is not database durability evidence.\n",
-        "Artifacts: legacy save:true uses its manifest; authorized rich screenshots use protected bounded storage. Read new artifact handles through artifact_read with authorization; compare checks source/geometry/mask compatibility.\n",
-        "Multi-window: most tools take windowId (default 'main'); list labels with manage_window(action: 'list').\n",
-        "Setup problems: get_setup_instructions, or run `tauri-connector doctor` in the project."
-    )
-}
+const LOOP: &str = "Inspect and drive the running Tauri v2 app.\n\
+    Loop: webview_dom_snapshot returns the page with @eN refs; act with webview_interact, webview_keyboard or webview_locator; check with webview_wait_for, read_logs or webview_screenshot. After the page changed take a new snapshot, because the ref of an element that changed or is gone fails with stale_ref.\n\
+    Big pages: what exceeds maxTokens goes to files (meta.subtreeFiles[].path). Search all of it with webview_search_snapshot instead of raising maxTokens.\n\
+    Overlays: open modals and floating windows are in the '# overlays:' header and in meta.overlays[], focused first. Take a snapshot of just one with selector: meta.overlays[i].selector. A modal that is in neither may be a window of its own: manage_window(action: 'list'), then pass its windowId. Most tools take windowId (default 'main').\n\
+    Debugging: debug_snapshot returns state, DOM, logs and page failures in one call; webview_act_and_verify acts, waits and returns what was logged.\n";
 
-fn ipc_capture_schema() -> serde_json::Value {
-    json!({"type":"object","oneOf":[
-        {"type":"object","additionalProperties":false,"required":["action"],"properties":{"action":{"const":"start"},"authToken":{"type":"string"},"windowId":{"type":"string","default":"main"},"options":{"type":"object","additionalProperties":false,"properties":{"resultPolicy":{"enum":["metadata","preview"],"default":"metadata"},"argumentPolicy":{"enum":["metadata","preview"],"default":"metadata"},"followPages":{"type":"boolean","default":false},"commands":{"type":"array","items":{"type":"string"}}}}}},
-        {"type":"object","additionalProperties":false,"required":["action","captureSessionId"],"properties":{"action":{"enum":["status","stop"]},"authToken":{"type":"string"},"captureSessionId":{"type":"string","minLength":1}}}
-    ]})
-}
-
-fn screenshot_schema() -> serde_json::Value {
-    let mut schema = json!({ "type": "object", "properties": {
-                    "authToken": {"type":"string"},
-                    "includeImage":{"type":"boolean","default":true},
-                    "timeoutMs":{"type":"integer","minimum":1,"maximum":30000,"default":10000},
-                    "source": {"enum":["auto","webview_native","window_native","dom_rendering"]},
-                    "target": {"$ref":"#/$defs/locator"},
-                    "redaction": {"enum":["required"]},
-                    "allowWindowPreparation": {"type":"boolean","default":false},
-                    "bringToFront": {"type":"boolean","default":false,"description":"Unminimize, show and focus the window before capture. A hidden page renders no frames and fails with window_not_visible; a locked screen promptly returns screen_locked and must be unlocked (focusing cannot unlock it)"},
-                    "format": { "type": "string", "enum": ["png", "jpeg", "jpg", "webp"] },
-                    "quality": { "type": "number", "minimum": 0, "maximum": 100 },
-                    "maxWidth": { "type": "number" },
-                    "save": { "type": "boolean" },
-                    "outputDir": { "type": "string" },
-                    "nameHint": { "type": "string" },
-                    "overwrite": { "type": "boolean" },
-                    "annotate": { "type": "boolean", "description": "Overlay numbered labels for @eN refs from the latest ai snapshot. Requires a prior webview_dom_snapshot(mode: ai); label [N] maps to ref @eN" },
-                    "selector": { "type": "string", "description": "CSS selector for element capture; the legacy capture path also supports @ref" },
-                    "windowId": { "type": "string" }
-                } });
-    schema["not"] = json!({"required":["target","selector"]});
-    schema["$defs"] = json!({"locator":{"type":"object","additionalProperties":false,"required":["by","value"],"properties":{
-        "by":{"enum":["role","label","testId","css"]},"value":{"type":"string","minLength":1},"name":{"type":"string","minLength":1},"scope":{"$ref":"#/$defs/locator"},
-        "entity":{"type":"object","additionalProperties":false,"required":["attribute","value"],"properties":{"attribute":{"type":"string","minLength":1},"value":{"type":"string","minLength":1}}}
-    }}});
-    let mut rich = schema["properties"].clone();
-    rich["quality"] = json!({"type":"integer","minimum":1,"maximum":100});
-    rich["maxWidth"] = json!({"type":"integer","minimum":1,"maximum":4294967295u64});
-    rich["windowId"] = json!({"type":"string","minLength":1,"default":"main"});
-    rich["selector"] = json!({"type":"string","minLength":1});
-    schema["if"] = json!({"anyOf":connector_client::inspection::RICH_SCREENSHOT_FIELDS.iter().map(|field|json!({"required":[field]})).collect::<Vec<_>>()});
-    schema["then"] = json!({"type":"object","additionalProperties":false,"properties":rich});
-    schema
+/// The `instructions` of the `initialize` result, for the full or the `core`
+/// tool list.
+pub fn server_instructions(core: bool) -> String {
+    let rest = if core {
+        "This server lists only its core tools. IPC and event capture, workflows, batches, artifacts and element picking come back without tools=core in its URL or TAURI_CONNECTOR_MCP_TOOLS=core in its environment."
+    } else {
+        "Backend: ipc_monitor and ipc_get_captured show invoke() calls, ipc_execute_command makes one; ipc_listen and event_get_captured show Tauri events; runtime_get_captured shows page errors, unhandled rejections and failed requests.\n\
+        Known steps: workflow_run executes them in the app (see workflow_capabilities). The run survives a disconnect, workflow_get reads it, and an uncertain write is never repeated; workflow_resume goes on at a checkpoint. batch_actions is simpler: it runs tool calls in order, in parallel or by dependsOn, without those guarantees.\n\
+        authToken is the token the app was started with; the standalone server adds the one from TAURI_CONNECTOR_WORKFLOW_TOKEN itself.\n\
+        Setup problems: get_setup_instructions, or run `tauri-connector doctor` in the project."
+    };
+    format!("{LOOP}{rest}")
 }

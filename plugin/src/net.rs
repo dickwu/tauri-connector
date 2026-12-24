@@ -123,55 +123,70 @@ pub(crate) fn remember_ports_enabled(value: Option<&str>) -> bool {
 mod tests {
     use super::{bind_in_range, bind_plan};
 
+    /// Run `check` with a port that was free a moment ago. Another process,
+    /// such as a second run of these tests, can take it first, so `check`
+    /// only fails the test if it fails on every one of several ports.
+    fn on_a_free_port(check: impl Fn(u16) -> Result<(), String>) {
+        let failed = (0..20).map_while(|_| {
+            let (probe, port) = bind_in_range("127.0.0.1", 0, 0).unwrap();
+            drop(probe);
+            check(port).err()
+        });
+        let failed: Vec<String> = failed.collect();
+        assert!(failed.len() < 20, "{failed:#?}");
+    }
+
     #[test]
     fn a_busy_exact_port_fails_without_falling_back() {
         use connector_client::ports::{self, WS_PORT_VAR};
-        let (held, port) = bind_in_range("127.0.0.1", 0, 0).unwrap();
-        let text = port.to_string();
-        let (plan, _) = ports::resolve_port(
-            |name| (name == WS_PORT_VAR).then(|| text.clone()),
-            WS_PORT_VAR,
-            ports::WS_RANGE_VAR,
-            None,
-            None,
-            ports::DEFAULT_WS_RANGE,
-        )
-        .unwrap();
-        let error = bind_plan("127.0.0.1", &plan).unwrap_err();
+        let plan = |port: u16| {
+            let (plan, _) = ports::resolve_port(
+                |name| (name == WS_PORT_VAR).then(|| port.to_string()),
+                WS_PORT_VAR,
+                ports::WS_RANGE_VAR,
+                None,
+                None,
+                ports::DEFAULT_WS_RANGE,
+            )
+            .unwrap();
+            plan
+        };
+        let (_held, port) = bind_in_range("127.0.0.1", 0, 0).unwrap();
+        let error = bind_plan("127.0.0.1", &plan(port)).unwrap_err();
         assert!(
             error.contains(WS_PORT_VAR) && error.contains("never falls back"),
             "{error}"
         );
-        drop(held);
-        // Once free, exactly that port is bound.
-        let (_listener, bound) = bind_plan("127.0.0.1", &plan).unwrap();
-        assert_eq!(bound, port);
+        // When it is free, exactly that port is bound.
+        on_a_free_port(|port| {
+            let (_listener, bound) = bind_plan("127.0.0.1", &plan(port))?;
+            assert_eq!(bound, port);
+            Ok(())
+        });
     }
 
     #[test]
     fn range_end_is_inclusive_and_listener_is_held() {
-        // Take an ephemeral port, then ask for the single-port range it forms.
-        let (probe, actual) = bind_in_range("127.0.0.1", 0, 0).unwrap();
-        assert_ne!(actual, 0);
-        drop(probe);
-
-        let (held, chosen) = bind_in_range("127.0.0.1", actual, actual).unwrap();
-        assert_eq!(chosen, actual);
-        // While held, the same single-port range must report exhaustion.
-        let err = bind_in_range("127.0.0.1", actual, actual).unwrap_err();
-        assert!(err.contains(&format!("{actual}-{actual}")), "{err}");
-        drop(held);
+        on_a_free_port(|port| {
+            let (_held, chosen) = bind_in_range("127.0.0.1", port, port)?;
+            assert_eq!(chosen, port);
+            // While held, the same single-port range must report exhaustion.
+            let err = bind_in_range("127.0.0.1", port, port).unwrap_err();
+            assert!(err.contains(&format!("{port}-{port}")), "{err}");
+            Ok(())
+        });
     }
 
     #[test]
     fn two_apps_keep_their_ports_whichever_starts_first() {
+        on_a_free_port(|port| two_apps_keep_their_ports(port.min(u16::MAX - 4)));
+    }
+
+    /// Two apps that both use the range `base..=base + 3`.
+    fn two_apps_keep_their_ports(base: u16) -> Result<(), String> {
         // gfit: two apps on the default range swapped ports on restart.
         use super::{RememberedPorts, remember_ports_enabled};
         use connector_client::ports::{self, PortPlan};
-        // A free 4-port range for this test.
-        let (probe, base) = bind_in_range("127.0.0.1", 0, 0).unwrap();
-        drop(probe);
-        let base = base.min(u16::MAX - 4);
         let range = |preferred: Option<u16>| {
             let (plan, _) = ports::resolve_port(
                 |_| None,
@@ -192,25 +207,25 @@ mod tests {
         let start = |dir: &std::path::Path| {
             let memory = RememberedPorts::load(dir);
             let plan = range(memory.ws);
-            let (listener, port) = bind_plan("127.0.0.1", &plan).unwrap();
+            let (listener, port) = bind_plan("127.0.0.1", &plan)?;
             memory.update(Some(port), &plan, None, &plan).save(dir);
-            (listener, port)
+            Ok::<_, String>((listener, port))
         };
         // A single app keeps the range start, run after run.
-        let (a, port_a) = start(&dir_a);
-        assert_eq!(port_a, base);
+        let (a, a_first) = start(&dir_a)?;
         drop(a);
-        let (a, again) = start(&dir_a);
-        assert_eq!(again, base);
+        let (a, a_alone) = start(&dir_a)?;
         // B starts while A runs: next port, remembered.
-        let (b, port_b) = start(&dir_b);
-        assert_eq!(port_b, base + 1);
+        let (b, b_first) = start(&dir_b)?;
         drop((a, b));
         // Restart in the other order: each app gets its own port back.
-        let (b, b_again) = start(&dir_b);
-        let (a, a_again) = start(&dir_a);
-        assert_eq!((a_again, b_again), (base, base + 1));
+        let (b, b_again) = start(&dir_b)?;
+        let (a, a_again) = start(&dir_a)?;
         drop((a, b));
+        let bound = [a_first, a_alone, b_first, b_again, a_again];
+        if bound != [base, base, base + 1, base + 1, base] {
+            return Err(format!("bound {bound:?} in the range from {base}"));
+        }
         // An exact port wins and is not remembered.
         let exact = ports::resolve_port(
             |name| (name == ports::WS_PORT_VAR).then(|| (base + 2).to_string()),
@@ -228,11 +243,12 @@ mod tests {
         let kept = RememberedPorts::load(&dir_a).update(Some(base + 2), &exact, None, &exact);
         assert_eq!(kept.ws, Some(base));
         // A remembered port outside the range is ignored.
-        let plan: PortPlan = range(Some(base + 50));
+        let plan: PortPlan = range(Some(base + 4));
         assert_eq!(plan.preferred, None);
         assert!(remember_ports_enabled(None) && !remember_ports_enabled(Some("0")));
         let _ = std::fs::remove_dir_all(&dir_a);
         let _ = std::fs::remove_dir_all(&dir_b);
+        Ok(())
     }
 
     #[test]

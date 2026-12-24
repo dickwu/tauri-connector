@@ -1,11 +1,19 @@
-use super::{CaptureOptions, error, now_ms, redact};
+use super::{CaptureOptions, error, explain, now_ms, reason_of, redact, transient, unobserved};
+use connector_client::outcome::WorkflowError;
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
-const MAX_SESSIONS: usize = 8;
+/// Sessions that observe at the same time. The page keeps to it as well.
+const MAX_ACTIVE: usize = 8;
+/// Ended sessions that can still be read.
+const MAX_ENDED: usize = 32;
 const MAX_INVOCATIONS: usize = 10_000;
+/// Room for the frame of an answer and the longest event without its content.
+/// A smaller `maxBytes` counts as this.
+const MIN_ANSWER: usize = 2048;
+const LONGEST_EVENT: usize = 1024;
 #[derive(Clone)]
 struct Session {
     domain: u64,
@@ -20,6 +28,10 @@ struct Session {
     dropped: u64,
     applied: bool,
     acknowledged_at: Option<u64>,
+    /// Why the window's page does not observe for this session.
+    problem: Option<WorkflowError>,
+    /// What it counts for against `MAX_BYTES`.
+    cost: usize,
 }
 #[derive(Clone)]
 struct Source {
@@ -44,16 +56,19 @@ struct Invocation {
     terminal: Option<u64>,
     interrupted: bool,
     observed_at: u64,
-    seq: u64,
 }
 pub(super) struct Store {
     namespace: String,
     sessions: HashMap<String, Session>,
     sources: HashMap<String, Source>,
     events: VecDeque<StoredEvent>,
-    invocations: HashMap<String, Invocation>,
+    /// By the sequence of each one's first event, so oldest first.
+    invocations: BTreeMap<u64, Invocation>,
+    /// The key above, by source and invocation id.
+    invocation_seq: HashMap<String, u64>,
     sequence: u64,
-    seen: HashMap<String, u64>,
+    /// Source and source sequence of the events above.
+    seen: HashSet<String>,
     bytes: usize,
     pub(super) max_events: usize,
     pub(super) reservation: Option<crate::workflow::budget::Reservation>,
@@ -80,9 +95,10 @@ impl Default for Store {
             sessions: HashMap::new(),
             sources: HashMap::new(),
             events: VecDeque::new(),
-            invocations: HashMap::new(),
+            invocations: BTreeMap::new(),
+            invocation_seq: HashMap::new(),
             sequence: 0,
-            seen: HashMap::new(),
+            seen: HashSet::new(),
             bytes: 0,
             max_events: 10_000,
             reservation: None,
@@ -105,20 +121,11 @@ impl Store {
         if self.sessions.is_empty() {
             self.events.clear();
             self.invocations.clear();
+            self.invocation_seq.clear();
             self.seen.clear();
             self.sources.clear();
             self.bytes = 0;
             self.reservation = None;
-        }
-    }
-    pub(super) fn note_hook(&mut self, id: &str, reply: &Value) {
-        if let Some(source) = self
-            .sessions
-            .get(id)
-            .and_then(|s| s.sources.last())
-            .cloned()
-        {
-            self.note_source_hook(&source, reply);
         }
     }
     pub(super) fn note_source_hook(&mut self, source: &str, reply: &Value) {
@@ -154,13 +161,25 @@ impl Store {
             })
     }
 
-    pub(super) fn has_follow_session(&self, window: &str) -> bool {
-        self.sessions.values().any(|s| {
+    /// The sessions that follow `window` and that its new page has yet to serve.
+    fn unapplied(&mut self, window: &str) -> impl Iterator<Item = &mut Session> {
+        let now = Instant::now();
+        self.sessions.values_mut().filter(move |s| {
             s.window == window
                 && s.end.is_none()
-                && s.deadline > Instant::now()
+                && s.deadline > now
                 && s.options.follow_pages
+                && !s.applied
         })
+    }
+    pub(super) fn follow_wanted(&mut self, window: &str) -> bool {
+        self.unapplied(window)
+            .any(|s| s.problem.as_ref().is_none_or(transient))
+    }
+    pub(super) fn follow_problem(&mut self, window: &str, problem: &WorkflowError) {
+        for s in self.unapplied(window) {
+            s.problem = Some(problem.clone());
+        }
     }
     fn queue_cleanup(&mut self, source: &str) {
         if let Some(s) = self.sources.get(source) {
@@ -226,23 +245,58 @@ impl Store {
         });
         self.release_if_empty();
     }
-    pub(super) fn acknowledge_source(&mut self, source: &str, applied: bool) {
+    /// The page of `source` observes for its sessions, or it does not and why.
+    /// Said of a page that is gone, neither counts for the next one.
+    pub(super) fn acknowledge_source(&mut self, source: &str, problem: Option<WorkflowError>) {
+        if self.sources.get(source).is_none_or(|s| s.interrupted) {
+            return;
+        }
         for s in self
             .sessions
             .values_mut()
             .filter(|s| s.end.is_none() && s.sources.last().is_some_and(|id| id == source))
         {
-            let applied = applied && s.deadline > Instant::now();
+            let applied = problem.is_none() && s.deadline > Instant::now();
             s.applied = applied;
             s.acknowledged_at = applied.then(now_ms);
+            s.problem = problem.clone();
         }
     }
+    /// What a page says when it is asked whether it observes for `source`. The
+    /// window may show another one by now, which has yet to be told.
+    pub(super) fn note_check(&mut self, source: &str, hook: &Value) -> Result<bool, WorkflowError> {
+        let current = self.sources.get(source);
+        if current.is_none_or(|s| s.interrupted || s.context != hook["context"]) {
+            // Telling it has failed, and the session says why.
+            let failed = current.is_some_and(|s| s.interrupted)
+                && self.sessions.values().any(|s| {
+                    s.end.is_none()
+                        && s.problem.is_some()
+                        && s.sources.last().is_some_and(|id| id == source)
+                });
+            return if failed {
+                Ok(false)
+            } else {
+                Err(unobserved(&json!({"reason": "page_changed"})))
+            };
+        }
+        // A report can have failed while the page was asked.
+        self.count_dropped(hook);
+        let Some(applied) = hook["applied"].as_bool() else {
+            return Err(unobserved(hook));
+        };
+        self.acknowledge_source(source, (!applied).then(|| unobserved(hook)));
+        Ok(applied)
+    }
+    /// The source for the sessions of a page. Once they have all ended, the
+    /// next session gets a new one: what was lost before is not its loss.
     pub(super) fn source(&mut self, window: &str, context: Value) -> String {
-        if let Some((id, _)) = self
-            .sources
-            .iter()
-            .find(|(_, s)| s.window == window && s.context == context && !s.interrupted)
-        {
+        if let Some((id, _)) = self.sources.iter().find(|(id, s)| {
+            s.window == window
+                && s.context == context
+                && !s.interrupted
+                && self.active_domain(id).is_some()
+        }) {
             return id.clone();
         }
         // Sources with no retained session are not useful evidence and may be removed.
@@ -287,10 +341,11 @@ impl Store {
                 "Capture lifetime elapsed during preparation",
             ));
         }
-        if self.sessions.len() >= MAX_SESSIONS {
+        let active = self.sessions.values().filter(|s| s.end.is_none()).count();
+        if active >= MAX_ACTIVE {
             return Err(error(
                 "resource_exhausted",
-                "At most 8 retained capture sessions; stop sessions expire after 15 minutes",
+                "At most 8 capture sessions can be active; stop one that you no longer need",
             ));
         }
         if (options.result_policy == "preview" || options.argument_policy == "preview")
@@ -301,11 +356,22 @@ impl Store {
                 "The host must allow preview commands before preview capture",
             ));
         }
+        while self.sessions.len() - active > MAX_ENDED
+            && let Some(oldest) = self
+                .sessions
+                .iter()
+                .filter_map(|(id, s)| Some((s.stopped_at?, id)))
+                .min()
+                .map(|(_, id)| id.clone())
+        {
+            self.sessions.remove(&oldest);
+        }
         let id = format!(
             "{}:capture:{}",
             crate::identity::app_instance_id(),
             uuid::Uuid::new_v4()
         );
+        let cost = 8192 + options.commands.iter().map(|c| c.len() + 64).sum::<usize>();
         self.sessions.insert(
             id.clone(),
             Session {
@@ -321,6 +387,8 @@ impl Store {
                 dropped: 0,
                 applied: false,
                 acknowledged_at: None,
+                problem: None,
+                cost,
             },
         );
         Ok(id)
@@ -346,19 +414,14 @@ impl Store {
             .last()
             .and_then(|id| self.sources.get(id))
             .map(|s| s.context.clone());
-        Ok(
-            json!({"captureSessionId":id,"desired":s.end.is_none()&&s.deadline>Instant::now(),"applied":s.applied&&s.deadline>Instant::now(),"status":if s.expired{"expired"}else if s.end.is_some(){"stopped"}else{"active"},"remainingMs":s.deadline.saturating_duration_since(Instant::now()).as_millis() as u64,"context":context,"acknowledgedAt":s.acknowledged_at,"startSequence":s.start,"endSequence":s.end,"droppedEvents":s.dropped,"coverage":self.coverage(s)}),
-        )
+        let mut status = json!({"captureSessionId":id,"desired":s.end.is_none()&&s.deadline>Instant::now(),"applied":s.applied&&s.deadline>Instant::now(),"status":if s.expired{"expired"}else if s.end.is_some(){"stopped"}else{"active"},"remainingMs":s.deadline.saturating_duration_since(Instant::now()).as_millis() as u64,"context":context,"acknowledgedAt":s.acknowledged_at,"startSequence":s.start,"endSequence":s.end,"droppedEvents":s.dropped,"coverage":self.coverage(s)});
+        if let Some(problem) = &s.problem {
+            explain(&mut status, problem);
+        }
+        Ok(status)
     }
     fn coverage(&self, s: &Session) -> Value {
         json!({"source":"frontend_invoke_observation","hookSources":s.sources.iter().filter_map(|id|self.sources.get(id).map(|s|s.hook_source.clone())).collect::<std::collections::BTreeSet<_>>(),"beforeStart":"unobserved","cachedBeforeInstall":"unobserved","rustTrace":"unobserved","businessPersistence":"unobserved","correlation":"none","followPages":s.options.follow_pages,"pageGaps":s.sources.iter().filter(|id|self.sources.get(*id).is_some_and(|v|v.interrupted)).count(),"previewPolicy":"host_command_and_string_path_allowlist","pendingMayBeIncomplete":s.dropped>0,"promiseIdentity":if s.sources.iter().any(|id|self.sources.get(id).is_some_and(|s|s.hook_source=="frontend_invoke_wrapper")){"derived_promise"}else if s.sources.iter().any(|id|self.sources.get(id).is_some_and(|s|s.hook_source=="frontend_tauri_transport_callbacks")){"preserved"}else{"unobserved"},"preTransportFailures":"unobserved_on_immutable_invoke"})
-    }
-    pub(super) fn acknowledge(&mut self, id: &str, applied: bool) {
-        if let Some(s) = self.sessions.get_mut(id) {
-            let applied = applied && s.end.is_none() && s.deadline > Instant::now();
-            s.applied = applied;
-            s.acknowledged_at = applied.then(now_ms);
-        }
     }
     pub(super) fn remove(&mut self, id: &str) {
         self.sessions.remove(id);
@@ -372,8 +435,11 @@ impl Store {
         s.applied = false;
         self.status(id, domain)
     }
-    pub(super) fn window(&self, id: &str, domain: u64) -> Result<String, Value> {
-        Ok(self.session(id, domain)?.window.clone())
+    /// The window of a session and the source that stands for its page.
+    pub(super) fn target(&self, id: &str, domain: u64) -> Result<(String, String), Value> {
+        let s = self.session(id, domain)?;
+        let source = s.sources.last().cloned().unwrap_or_default();
+        Ok((s.window.clone(), source))
     }
     pub(super) fn config(&self, source: &str) -> Value {
         self.config_excluding(source, None)
@@ -423,9 +489,15 @@ impl Store {
                 invocation.interrupted = true;
             }
         }
-        for s in self.sessions.values_mut().filter(|s| {
-            s.window == window && s.end.is_none() && s.sources.iter().any(|id| ids.contains(id))
-        }) {
+        for s in self.sessions.values_mut() {
+            if s.window != window || s.end.is_some() {
+                continue;
+            }
+            // The next page may be better than one that never got a source.
+            s.problem = None;
+            if !s.sources.iter().any(|id| ids.contains(id)) {
+                continue;
+            }
             s.applied = false;
             s.acknowledged_at = None;
             s.dropped += 1;
@@ -487,17 +559,7 @@ impl Store {
         {
             return;
         }
-        if let Some(total) = payload.get("droppedEvents").and_then(Value::as_u64) {
-            let delta = total.saturating_sub(source.dropped);
-            self.sources.get_mut(source_id).unwrap().dropped = total.max(source.dropped);
-            for s in self
-                .sessions
-                .values_mut()
-                .filter(|s| s.sources.iter().any(|id| id == source_id))
-            {
-                s.dropped = s.dropped.saturating_add(delta);
-            }
-        }
+        self.count_dropped(&payload);
         for input in payload
             .get("events")
             .and_then(Value::as_array)
@@ -506,7 +568,7 @@ impl Store {
             .take(50)
         {
             if serde_json::to_vec(input).map_or(true, |s| s.len() > 16_384) {
-                self.drop_source(source_id);
+                self.drop_events(source_id, self.sequence + 1, 1);
                 continue;
             }
             let (Some(seq), Some(id), Some(phase), Some(command)) = (
@@ -528,11 +590,12 @@ impl Store {
                 continue;
             }
             let duplicate_key = format!("{source_id}:{seq}");
-            if self.seen.contains_key(&duplicate_key) {
+            if self.seen.contains(&duplicate_key) {
                 continue;
             }
             let invocation_key = format!("{source_id}:{id}");
-            if let Some(old) = self.invocations.get(&invocation_key)
+            let known = self.invocation_seq.get(&invocation_key).copied();
+            if let Some(old) = known.and_then(|first| self.invocations.get(&first))
                 && ((phase == "started" && old.started.is_some())
                     || (phase != "started" && old.terminal.is_some()))
             {
@@ -552,6 +615,10 @@ impl Store {
                 .filter(|v| v.is_finite() && *v >= 0.0)
             {
                 event["durationMs"] = json!(duration);
+            }
+            // The page made this call while it was loading.
+            if input["startup"] == true {
+                event["startup"] = json!(true);
             }
             let preview_field = match phase {
                 "started" => "argsPreview",
@@ -580,85 +647,96 @@ impl Store {
                 bytes,
                 value: event,
             });
-            self.seen.insert(duplicate_key, ingest);
-            let item = self
-                .invocations
-                .entry(invocation_key)
-                .or_insert_with(|| Invocation {
-                    source: source_id.into(),
-                    id: id.into(),
-                    command: command.into(),
-                    started: None,
-                    terminal: None,
-                    interrupted: false,
-                    observed_at: now_ms(),
-                    seq: ingest,
-                });
+            self.seen.insert(duplicate_key);
+            let first = known.unwrap_or(ingest);
+            let item = self.invocations.entry(first).or_insert_with(|| Invocation {
+                source: source_id.into(),
+                id: id.into(),
+                command: command.into(),
+                started: None,
+                terminal: None,
+                interrupted: false,
+                observed_at: now_ms(),
+            });
             if phase == "started" {
                 item.started = input["wallTimeMs"].as_u64();
             } else {
                 item.terminal = Some(ingest);
             }
+            self.invocation_seq.insert(invocation_key, first);
+            self.forget_ended(first);
             self.trim();
         }
     }
-    fn drop_source(&mut self, source: &str) {
-        for s in self
-            .sessions
-            .values_mut()
-            .filter(|s| s.sources.iter().any(|id| id == source))
-        {
-            s.dropped = s.dropped.saturating_add(1);
+    /// A page says how many events of its source it has lost so far.
+    pub(super) fn count_dropped(&mut self, report: &Value) {
+        let id = report["sourceId"].as_str().unwrap_or_default();
+        let Some(source) = self.sources.get_mut(id) else {
+            return;
+        };
+        let total = report["droppedEvents"].as_u64().unwrap_or(0);
+        let lost = total.saturating_sub(source.dropped);
+        source.dropped += lost;
+        self.drop_events(id, self.sequence + 1, lost);
+    }
+    /// Counts lost events of `source` for the sessions that would have them at
+    /// `seq`.
+    fn drop_events(&mut self, source: &str, seq: u64, count: u64) {
+        for s in self.sessions.values_mut().filter(|s| {
+            s.start <= seq
+                && s.end.is_none_or(|end| seq <= end)
+                && s.sources.iter().any(|id| id == source)
+        }) {
+            s.dropped = s.dropped.saturating_add(count);
         }
     }
+    fn oldest(&self) -> u64 {
+        self.events.front().map_or(self.sequence + 1, |e| e.seq)
+    }
+    /// An invocation whose first event is gone matters only until it ends.
+    fn forget_ended(&mut self, first: u64) {
+        if first < self.oldest()
+            && self
+                .invocations
+                .get(&first)
+                .is_some_and(|v| v.terminal.is_some())
+        {
+            self.forget(first);
+        }
+    }
+    fn forget(&mut self, first: u64) -> Option<Invocation> {
+        let item = self.invocations.remove(&first)?;
+        self.invocation_seq
+            .remove(&format!("{}:{}", item.source, item.id));
+        Some(item)
+    }
+    /// Runs for every event, so it touches only what it removes.
     fn trim(&mut self) {
         // Fixed caps bound all indexes too; charge conservative per-record overhead.
+        let fixed =
+            self.sessions.values().map(|s| s.cost).sum::<usize>() + self.sources.len() * 4096;
         while self.events.len() > self.max_events
-            || self.bytes
-                + self.invocations.len() * 1024
-                + self.seen.len() * 256
-                + self
-                    .sessions
-                    .values()
-                    .map(|s| {
-                        s.options
-                            .commands
-                            .iter()
-                            .map(|c| c.len() + 64)
-                            .sum::<usize>()
-                            + 8192
-                    })
-                    .sum::<usize>()
-                + self.sources.len() * 4096
+            || self.bytes + self.invocations.len() * 1024 + self.seen.len() * 256 + fixed
                 > MAX_BYTES
         {
             let Some(item) = self.events.pop_front() else {
                 break;
             };
             self.bytes = self.bytes.saturating_sub(item.bytes);
-            self.drop_source(&item.source);
+            self.drop_events(&item.source, item.seq, 1);
+            let sequence = item.value["sourceSequence"].as_u64().unwrap_or(0);
+            self.seen.remove(&format!("{}:{sequence}", item.source));
             if let Some(source) = self.sources.get_mut(&item.source) {
-                source.retired_sequence = source
-                    .retired_sequence
-                    .max(item.value["sourceSequence"].as_u64().unwrap_or(0));
+                source.retired_sequence = source.retired_sequence.max(sequence);
             }
+            self.forget_ended(item.seq);
         }
-        let oldest = self.events.front().map_or(self.sequence + 1, |e| e.seq);
-        self.seen.retain(|_, seq| *seq >= oldest);
-        while self.invocations.len() > MAX_INVOCATIONS {
-            let Some(key) = self
-                .invocations
-                .iter()
-                .min_by_key(|(_, v)| v.seq)
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            let item = self.invocations.remove(&key).unwrap();
-            self.drop_source(&item.source);
+        while self.invocations.len() > MAX_INVOCATIONS
+            && let Some((&first, _)) = self.invocations.first_key_value()
+            && let Some(item) = self.forget(first)
+        {
+            self.drop_events(&item.source, first, 1);
         }
-        self.invocations
-            .retain(|_, v| v.terminal.is_none() || v.seq >= oldest);
     }
     pub(super) fn query(&self, id: &str, domain: u64, args: &Value) -> Result<Value, Value> {
         let session = self.session(id, domain)?;
@@ -666,10 +744,11 @@ impl Store {
         let max_bytes = args["maxBytes"].as_u64().unwrap_or(32768) as usize;
         if !(1..=500).contains(&limit) || !(1024..=65536).contains(&max_bytes) {
             return Err(error(
-                "invalid_argument",
+                "invalid_arguments",
                 "Query limit or maxBytes is outside its bound",
             ));
         }
+        let max_bytes = max_bytes.max(MIN_ANSWER);
         let prefix = format!("{}.{}.", self.namespace, id);
         let requested = if let Some(cursor) = args.get("cursor") {
             cursor
@@ -688,24 +767,25 @@ impl Store {
         if requested > self.sequence {
             return Err(error("invalid_cursor", "Cursor exceeds available sequence"));
         }
-        let oldest = self
-            .events
-            .front()
-            .map_or(self.sequence + 1, |e| e.seq)
-            .max(session.start);
+        let oldest = self.oldest().max(session.start);
         let expired = requested.saturating_add(1) < oldest;
         let mut next = requested.max(oldest.saturating_sub(1));
         let mut truncated = false;
-        let mut result = json!({"status":if expired{"cursor_expired"}else{"ok"},"captureSessionId":id,"events":[],"pending":[],"nextCursor":self.cursor(id,next),"oldestAvailableCursor":self.cursor(id,oldest.saturating_sub(1)),"droppedEvents":session.dropped,"truncated":false,"coverage":self.coverage(session)});
-        if serde_json::to_vec(&result).map_or(true, |v| v.len() + 128 > max_bytes) {
+        let mut result = json!({"status":if expired{"cursor_expired"}else{"ok"},"captureSessionId":id,"desired":session.end.is_none(),"applied":session.applied,"events":[],"pending":[],"nextCursor":self.cursor(id,next),"oldestAvailableCursor":self.cursor(id,oldest.saturating_sub(1)),"droppedEvents":session.dropped,"truncated":false,"hasMore":false,"omittedEvents":0,"pendingCount":0,"coverage":self.coverage(session)});
+        // Its message is in the status.
+        if let Some(problem) = &session.problem {
+            result["reason"] = reason_of(problem).into();
+        }
+        if size(&result) + 128 + LONGEST_EVENT > max_bytes {
             result["coverage"] = json!({"source":"frontend_invoke_observation","status":"truncated","businessPersistence":"unobserved"});
             truncated = true;
         }
         if expired {
             result["gap"] = json!({"afterSequence":requested,"oldestAvailableSequence":oldest});
         }
-        let mut used = serde_json::to_vec(&result).map_or(1024, |v| v.len()) + 128;
+        let mut used = size(&result) + 128;
         let mut events = Vec::new();
+        let (mut has_more, mut omitted) = (false, 0);
         for item in self.events.iter().filter(|e| {
             e.seq > requested && e.seq >= session.start && e.seq <= session.end.unwrap_or(u64::MAX)
         }) {
@@ -721,17 +801,11 @@ impl Store {
             }
             let mut value = item.value.clone();
             value["captureSessionId"] = json!(id);
-            let field = if value["phase"] == "started" {
-                "argsPreview"
-            } else if value["phase"] == "failed" {
-                "errorPreview"
-            } else {
-                "resultPreview"
-            };
-            let policy = if value["phase"] == "started" {
-                &session.options.argument_policy
-            } else {
-                &session.options.result_policy
+            let options = &session.options;
+            let (field, capture, policy) = match value["phase"].as_str() {
+                Some("started") => ("argsPreview", "argsCapture", &options.argument_policy),
+                Some("failed") => ("errorPreview", "resultCapture", &options.result_policy),
+                _ => ("resultPreview", "resultCapture", &options.result_policy),
             };
             if policy != "preview"
                 || !self
@@ -740,34 +814,47 @@ impl Store {
                     .any(|command| value["command"] == command.as_str())
             {
                 value.as_object_mut().unwrap().remove(field);
-                let capture = if field == "argsPreview" {
-                    "argsCapture"
-                } else {
-                    "resultCapture"
-                };
                 value[capture] = json!({"status":"omitted","truncated":false});
             }
             if let Some(preview) = value.get(field).cloned() {
                 value[field] = redact::preview(&preview, &self.preview_paths);
             }
-            let bytes = serde_json::to_vec(&value).unwrap().len();
-            if events.len() >= limit || used + bytes > max_bytes {
-                truncated = true;
+            let mut bytes = size(&value);
+            if events.len() >= limit || used + bytes > max_bytes && !events.is_empty() {
+                has_more = true;
                 break;
+            }
+            // Alone over the limit, an event would hold the cursor here for good.
+            for part in [field, "context"] {
+                if used + bytes > max_bytes && value.as_object_mut().unwrap().remove(part).is_some()
+                {
+                    if part == field {
+                        value[capture] = json!({"status":"truncated","truncated":true});
+                    }
+                    value["truncated"] = json!(true);
+                    bytes = size(&value);
+                    truncated = true;
+                }
+            }
+            next = item.seq;
+            if used + bytes > max_bytes {
+                omitted += 1;
+                continue;
             }
             used += bytes + 1;
             events.push(value);
-            next = item.seq;
         }
         let mut pending = Vec::new();
-        for p in self.invocations.values().filter(|p| {
-            p.terminal
-                .is_none_or(|end| end > session.end.unwrap_or(u64::MAX))
-                && p.started.is_some()
-                && p.seq >= session.start
-                && p.seq <= session.end.unwrap_or(u64::MAX)
-                && session.sources.contains(&p.source)
-        }) {
+        let mut pending_count = 0;
+        let end = session.end.unwrap_or(u64::MAX);
+        let observed = self.invocations.range(session.start..);
+        for (_, p) in observed.take_while(|(first, _)| **first <= end) {
+            if p.terminal.is_some_and(|at| at <= end)
+                || p.started.is_none()
+                || !session.sources.contains(&p.source)
+            {
+                continue;
+            }
             if args
                 .get("invocationId")
                 .is_some_and(|id| id.as_str() != Some(p.id.as_str()))
@@ -776,10 +863,11 @@ impl Store {
                 continue;
             }
             let value = json!({"invocationId":p.id,"command":p.command,"windowId":session.window,"startedAt":p.started,"ageMs":now_ms().saturating_sub(p.observed_at),"observationStatus":if p.interrupted||session.end.is_some(){"observation_interrupted"}else{"pending"},"businessExecution":"unobserved"});
-            let bytes = serde_json::to_vec(&value).unwrap().len();
+            pending_count += 1;
+            let bytes = size(&value);
             if pending.len() >= limit || used + bytes > max_bytes {
                 truncated = true;
-                break;
+                continue;
             }
             used += bytes + 1;
             pending.push(value);
@@ -787,9 +875,15 @@ impl Store {
         result["events"] = json!(events);
         result["pending"] = json!(pending);
         result["nextCursor"] = json!(self.cursor(id, next));
-        result["truncated"] = json!(truncated);
+        result["truncated"] = json!(truncated || has_more || omitted > 0);
+        result["hasMore"] = json!(has_more);
+        result["omittedEvents"] = json!(omitted);
+        result["pendingCount"] = json!(pending_count);
         Ok(result)
     }
+}
+fn size(value: &Value) -> usize {
+    value.to_string().len()
 }
 #[cfg(test)]
 #[path = "store_tests.rs"]

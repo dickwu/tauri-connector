@@ -1,74 +1,90 @@
-# Inspection protocol v1 implementation
+# How the inspection tools work
 
-This is the current unreleased upgrade design. Existing workflow protocol v1, immutable specs, runKey fingerprints, outcomes, journal and quarantine stay in place. See [upgrade status](upgrade-implementation-status.md) for implementation and verification levels; examples describe interfaces, not native-test evidence.
+The inspection tools tell which app answers and whether it is healthy, let a person point at an element, take pictures with masks, and record IPC calls. This page explains how the plugin does it. How to use them is in [mcp-tools.md](../skill/references/mcp-tools.md) and [cli-commands.md](../skill/references/cli-commands.md).
 
-## One host service across four entries
+They were added in 0.16.0 next to [workflows](workflow-design.md). They share the token with workflows, but neither the journal nor the runs.
+
+## One service, four ways in
 
 ```text
-CLI ─┐
-     ├─ ConnectorClient::inspect ─ WS inspection envelope ─┐
-MCP ─┘                                                    │
-Direct WS ────────────────────────────────────────────────┤
-Embedded MCP ────────────────────────────────────────────┤
-                                                         ▼
-                                        mcp_tools::inspection_call
-                                             host authorization
-                                             fixed app context
-                                   picker / capture / screenshot / health
+CLI ─────────────┐
+                 ├─ ConnectorClient::inspect ─ WebSocket "inspection" ─┐
+Standalone MCP ──┘                                                     │
+Own WebSocket client ──────────────────────────────────────────────────┤
+MCP server in the app ─────────────────────────────────────────────────┤
+                                                                       ▼
+                                                        mcp_tools::inspection_call
+                                                             check the token
+                                                                       │
+                                          picker, capture, screenshot, health, identity
 ```
 
-The independent MCP process and CLI do not hold picker/capture lifecycle state. They add the existing environment credential, verify `inspectionProtocolVersion:1`, verify the live application identity and forward one command. An unsuccessful send, timeout or disconnect never causes automatic replay. MCP text/image envelopes are produced only at the adapter boundary; service results remain JSON values.
+The plugin owns all state: open pickers, capture sessions and pictures. The CLI and the standalone MCP server add the token from their environment, check `inspectionProtocolVersion: 1` and the identity of the app, and forward one command. None of them sends a command again after a timeout or a lost connection. MCP texts and images are only built where the MCP answer is written.
 
-Canonical external WS request:
+A WebSocket client sends:
 
 ```json
-{"id":"inspection-request-1","type":"inspection","operation":"runtime_health","args":{"windowId":"main","depth":"runtime","timeoutMs":2000}}
+{ "id": "1", "type": "inspection", "operation": "runtime_health", "args": { "windowId": "main", "depth": "runtime", "timeoutMs": 2000 } }
 ```
 
-A trusted caller inserts its host token as `args.authToken`. The operations are `app_identity`, `runtime_health`, `webview_select_element`, `webview_screenshot`, `ipc_capture`, `ipc_query`, and protected `artifact_read|list|compare|prune`. The existing `select_element` WS alias normalizes `window_id` and reaches the same picker service. Workflow envelopes continue to use `type:"workflow"`.
+If the app has a token, it belongs into `args.authToken`. The operations are `app_identity`, `runtime_health`, `webview_select_element`, `webview_screenshot`, `ipc_capture`, `ipc_query`, `artifact_read`, `artifact_list`, `artifact_compare` and `artifact_prune`. The older request `select_element` leads to the same picker.
 
-## Identity and runtime
+## Token
 
-The plugin owns a random process `appInstanceId` and a common process-start timestamp for authenticated identity and PID-file metadata. It owns a separate `windowInstanceId` for each window lifecycle. Runtime context carries application/window identity, `pageEpoch`, `runtimeId`, runtime/semantic version and bundle hash. A same-label replacement window or same-URL reload is a new context.
+Without a workflow token in the app these tools need none. With one, it is checked at the start of a call and again before the answer goes out. If the app changes or removes the token, open pickers and capture sessions end, and stored pictures can no longer be read. The token never reaches the page. Clients with the same token see each other's pickers and pictures: it is one shared access, not one per user.
 
-Local PID files suggest endpoints. Discovery verifies their PID/start stamp/app identity against the actual endpoint, filters explicit constraints and canonical workspace path segments, and refuses ambiguity. A connection's expected instance persists through reconnect. Modern picker/capture/artifact handles encode opaque instance binding information; the handle alone does not authorize access. Workflow UUIDs retain the private CLI recovery mapping described in [migration](upgrade-migration.md).
+## Which app, which page
 
-Runtime installation is distinct from invocation. The host manager sends trusted local modules during installation, caches the acknowledged full context, and issues bounded declarative module calls after readiness. Ordinary runtime errors do not authorize replay. The semantic module provides shared role/name/description/state and strict locator resolution; modern refs include opaque object identity plus page and semantic versions and have no fallback after invalidation.
+A reload or a new window with the old label must not be mistaken for what was there before. So the plugin gives each of them its own id:
 
-Health performs bounded transport/bridge/runtime probes without installing missing runtime, resetting the application, collecting a full snapshot or changing a prior operation's outcome. Each layer reports its own responsiveness or unavailability. A successful probe does not prove an earlier write was unexecuted; a timeout does not prove a deadlock.
+| Id | New for each |
+|---|---|
+| `appInstanceId` | Start of the app |
+| `windowInstanceId` | Window, also if it has the label of a closed one |
+| `pageEpoch` | Page load |
+| `runtimeId` | Installation of the page script |
 
-## Authorization and ownership
+Ids of pickers, capture sessions and pictures contain the app instance, so the wrong app refuses them. The record files that lead a client to an app are only a hint: the client asks the app who it is before it sends anything else. How it chooses is described in [cli-commands.md](../skill/references/cli-commands.md#which-app-a-command-uses).
 
-Rich APIs validate the configured workflow token at the host boundary and recheck its authorization generation before returning data. Individual services additionally recheck at dispatch/capture/output boundaries. Revocation prevents retained metadata/image disclosure and drives service cleanup. Tokens are not sent to page code or included in selection fingerprints.
+The page script for these tools is installed when one of them first needs it. Then the plugin only sends short calls to it. `runtime_health` never installs it, so `runtime_not_installed` is normal on a fresh page. It checks the socket, the connection to the page and the script one after the other. A good answer does not prove that an earlier command had no effect, and a timeout does not prove a deadlock.
 
-Resource classification is application-owned. Picker owns a long-lived UI interaction lease; screenshot preparation and IPC hook installation acquire their actual resource class. Query/cancel and bounded health paths remain available where permitted. Services never clear business-write quarantine to make a new observation possible. Multiple clients sharing a token are members of one authorization domain, not isolated users.
+## Element picker
 
-## Active picker
+Rules and results are described in [webview-select-element.md](webview-select-element.md).
 
-The complete public lifecycle and candidate/image semantics are documented in [webview-select-element](webview-select-element.md). Host state atomically reserves the request key, window slot, quota and UI lease before activating the trusted page module. Page UI, guarded input, hit testing and semantic candidate verification produce one bounded selection. The host verifies the actual runtime context, retains the observation and independently tracks screenshot/cleanup completion.
+- The plugin reserves the request key and the window before it opens the picker in the page. Until the picker ends, other commands that change this window wait.
+- It keeps the deadline and the result. A client can disconnect and read the result later.
+- Exactly one of selection, cancellation, deadline and page change decides the result. A picture that is finished later does not change it.
+- If the page does not confirm that the picker is gone, its window stays reserved for up to 60 seconds. It can be released like a [quarantine](../skill/references/troubleshooting.md#busy-windows-and-quarantines).
 
-An external caller disconnect detaches that caller; the application retains the original deadline and result. Page disconnect/navigation/window destruction invalidates the original page context. Cancel, deadline and selected events compete through one primary transition, while late image completion cannot replace the primary terminal result. Cleanup confirmation controls resource release. An unconfirmed cleanup is reported separately and does not erase the independent workflow quarantine.
+## Pictures
 
-## Protected images
+`webview_screenshot`, the plain `screenshot` command and the picker use the same code in `plugin/src/screenshot/`:
 
-`webview_native` uses the platform WebView capture backend; `window_native` uses the window capture path; `dom_rendering` reconstructs pixels from DOM. Explicit sources do not switch backends. `auto` may perform bounded fallback and reports the actual source/reasons. Browser-generated images are not evidence of OS occlusion.
+1. Ask the page for its geometry, the target and everything that must be black.
+2. Take the picture. `auto` tries the picture of the WebView, then the one of the window, then drawing from the DOM. For an element that the window does not show completely, drawing from the DOM comes first. A source that the caller named is never replaced.
+3. Ask the page again. If something moved, repeat, up to three times.
+4. Black out the masks, crop, scale and encode the picture. It is never stored or sent without its masks.
 
-Protected capture checks context and geometry, crops the visible target region, masks sensitive regions before exporting bytes, and records source/coordinate/mapping metadata. A target must still identify the same connected object/entity. Unknown geometry or unavailable required masks rejects the image. Preparation does not scroll, focus, restore or resize the window under current passive host policy.
+If the plugin cannot find out what to black out, there is no picture. The only exception is the plain command for the whole page. If the page does not answer, keeps loading or reloading, or is completely covered by other windows, the command returns a picture of the window with `pipeline: "legacy"`, in which nothing is blacked out, and says so.
 
-Rich screenshot artifacts reside in a bounded authorization-checked memory store (128 artifacts, 32 MiB, five-minute retention). Picker images are retained with their picker record and exposed by the same authority. New artifact handles never resolve through the legacy file manifest. Durable-save failure is an explicit warning; it cannot silently create an unprotected temporary file. Metadata, pixel capture and later reads are separate observations with separate times/context.
+The page is asked before and after, not at the same moment. A picture from `dom_rendering` is drawn by the browser and does not prove what was visible on the screen.
 
-MCP emits metadata as text and, for negotiated 2025-06-18 or 2025-11-25 sessions, structured content. Legacy SSE/2025-03-26 sessions retain text and optional image blocks without the unnegotiated structuredContent field. Image bytes are separate optional image content and removed from JSON duplicates. Image-budget omission preserves dimension/source/context metadata and a reason. CLI defaults to artifact metadata and can explicitly export a redacted screenshot or request protected artifact bytes.
+Pictures of these tools stay in memory for five minutes: at most 128 pictures or 32 MiB, and the oldest make room for new ones. They get into a file only if the caller asks for it. Over MCP a picture is a separate image block. If it cannot be shown, `imageOmissionReason` says why: `image_unavailable`, `redaction_not_verified`, `unsupported_image_type` or `image_too_large`.
 
-## IPC capture v2
+## IPC capture
 
-`ipc_capture start` selects a window and options, confirms the shared invoke hook's applied state, and creates an independent session. `status` reports desired/applied coverage; `stop` changes only that session. `ipc_query` pages `started|succeeded|failed` records, pending invocations, sequence/gap/drop metadata and bounded redacted previews. A buffer clear in the legacy monitor path is independent of these sessions.
+`ipc_monitor` and `ipc_capture` use the same script in the page, which observes `invoke` calls (`plugin/src/capture/page.js`). It passes on arguments, options, results and errors as they are. The difference is where the records go:
 
-The hook preserves business receiver, arguments, options, return values and throw/rejection behavior for supported invocation paths. It does not invent coverage for unsupported transports or pre-install calls. The platform fixture must verify actual module/global invocation interception; browser substitutes alone cannot establish native coverage. Current verified transport coverage belongs in the acceptance status, including any immutable native invoke-property limitations.
+| | `ipc_monitor` | `ipc_capture` |
+|---|---|---|
+| Records | The log file `ipc.log`, for everyone | A session in memory that belongs to its caller |
+| Content | Command, arguments, duration, error | By default only the command, the time and how the call ended |
+| Ends | When it is turned off | After ten minutes at the latest, or when stopped |
+| After a page load | Turned on again | Turned on again if `followPages` is set |
 
-Default `argumentPolicy` and `resultPolicy` are `metadata`; `preview` additionally requires host command/path allowlists. The host environment controls `TAURI_CONNECTOR_CAPTURE_PREVIEW_COMMANDS` and `TAURI_CONNECTOR_CAPTURE_PREVIEW_PATHS`. Pages do not choose their own disclosure policy. These are invoke observations, not automatic Rust internal traces, causal chains or database durability receipts.
+What `preview` may show is decided by the app through `TAURI_CONNECTOR_CAPTURE_PREVIEW_COMMANDS` and `TAURI_CONNECTOR_CAPTURE_PREVIEW_PATHS`, not by the page or the caller. Both tools see calls from the page. They do not see what a command does in Rust, and a successful call does not prove that data was stored.
 
-## Evidence and compatibility
+## What was tested
 
-Contract tests cover strict picker arguments/defaults/fingerprints, exit and MCP result semantics, instance mismatch, canonical path boundaries and live WebSocket capability negotiation. Host adapter tests exercise identical authorization/validation through direct WS, the compatibility alias and embedded MCP. Schema copies are compared byte-for-byte; CLI help parsing and shipped example parsing are executable tests.
-
-Native active input, native screenshot rendering and invoke interception must be verified separately on macOS, Windows and Linux. This design document does not mark those tests passed. [The status matrix](upgrade-implementation-status.md) records the actual commands, outcomes and remaining boundaries, including private Windows storage restrictions.
+[upgrade-implementation-status.md](upgrade-implementation-status.md) lists what was tested, on which platform, and with which result.

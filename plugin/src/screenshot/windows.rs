@@ -1,5 +1,5 @@
 //! WebView2 CapturePreview runs entirely in its owning COM apartment.
-use super::{Callback, MAX_ENCODED_BYTES, RawFrame, callback_pending, finish_callback};
+use super::{Callback, MAX_RAW_BYTES, RawFrame, callback_pending, finish_callback};
 use webview2_com::{
     CapturePreviewCompletedHandler,
     Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_PNG,
@@ -62,7 +62,9 @@ fn read_stream(stream: &IStream) -> Result<Vec<u8>, String> {
         stream
             .Seek(0, STREAM_SEEK_END, Some(&mut size))
             .map_err(|_| "capture_failed: stream length")?;
-        if size == 0 || size > MAX_ENCODED_BYTES as u64 {
+        // The PNG covers the whole view; the output limits apply after it has
+        // been cropped and scaled.
+        if size == 0 || size > MAX_RAW_BYTES as u64 {
             return Err("capture_budget_exceeded: WebView2 image".into());
         }
         stream

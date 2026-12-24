@@ -1,0 +1,1680 @@
+[
+  {
+    "id": "UP-T037",
+    "phase": "U3",
+    "scenario": "快照与定位一致",
+    "assertion": "同 semanticVersion 的 role/name 描述可由 locator 找到同一元素。",
+    "requiredLayer": "语义 corpus",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Ordered role/name appears in shipped snapshot and resolves the exact element at the same semantic version. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Ordered role/name appears in shipped snapshot and resolves the exact element at the same semantic version.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Ordered role/name appears in shipped snapshot and resolves the exact element at the same semantic version. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Ordered role/name appears in shipped snapshot and resolves the exact element at the same semantic version. Remaining verification: Native semantic corpus not run.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 语义 corpus assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/semantic/core.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Ordered role/name appears in shipped snapshot and resolves the exact element at the same semantic version."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/semantic/core.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T038",
+    "phase": "U3",
+    "scenario": "多 aria-labelledby",
+    "assertion": "顺序、缺失 ID、隐藏引用按采用算法处理。",
+    "requiredLayer": "语义 corpus",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Ordered IDREFs, missing IDs, hidden referenced roots/descendants and precedence pass corpus. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Ordered IDREFs, missing IDs, hidden referenced roots/descendants and precedence pass corpus.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Ordered IDREFs, missing IDs, hidden referenced roots/descendants and precedence pass corpus. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Ordered IDREFs, missing IDs, hidden referenced roots/descendants and precedence pass corpus. Remaining verification: The implemented algorithm is a declared bounded subset, not full platform AX equivalence.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 语义 corpus assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/semantic/core.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Ordered IDREFs, missing IDs, hidden referenced roots/descendants and precedence pass corpus."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/semantic/core.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T039",
+    "phase": "U3",
+    "scenario": "HTML label 与图标按钮",
+    "assertion": "关联 label、aria-label、alt 的预期结果一致。",
+    "requiredLayer": "语义 corpus",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Associated/nested labels, icon alt, submit defaults and role-token fallback pass corpus. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Associated/nested labels, icon alt, submit defaults and role-token fallback pass corpus.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Associated/nested labels, icon alt, submit defaults and role-token fallback pass corpus. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Associated/nested labels, icon alt, submit defaults and role-token fallback pass corpus. Remaining verification: Native form/accessible-tree comparison not run.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 语义 corpus assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/semantic/core.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Associated/nested labels, icon alt, submit defaults and role-token fallback pass corpus."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/semantic/core.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T040",
+    "phase": "U3",
+    "scenario": "description 不冒充 name",
+    "assertion": "描述单独展示，不变成无法重现的定位名称。",
+    "requiredLayer": "语义 corpus",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Description is emitted separately and does not resolve as the accessible name. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Description is emitted separately and does not resolve as the accessible name.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Description is emitted separately and does not resolve as the accessible name. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Description is emitted separately and does not resolve as the accessible name. Remaining verification: No native corpus required by the specified JS-level assertion.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 语义 corpus assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/semantic/core.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Description is emitted separately and does not resolve as the accessible name."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/semantic/core.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T041",
+    "phase": "U3",
+    "scenario": "presentation 后代",
+    "assertion": "跳过容器不丢掉有效可访问后代。",
+    "requiredLayer": "语义 corpus",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Presentation wrapper traversal retains its accessible button descendants. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Presentation wrapper traversal retains its accessible button descendants.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Presentation wrapper traversal retains its accessible button descendants. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Presentation wrapper traversal retains its accessible button descendants. Remaining verification: No native platform AX-equivalence claim.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 语义 corpus assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/semantic/core.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Presentation wrapper traversal retains its accessible button descendants."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/semantic/core.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T042",
+    "phase": "U3",
+    "scenario": "aria-owns 环与重复",
+    "assertion": "不会死循环、栈溢出或重复计入节点。",
+    "requiredLayer": "语义/预算",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Ownership graph cycles terminate and shipped snapshot counts each node once. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Ownership graph cycles terminate and shipped snapshot counts each node once.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Ownership graph cycles terminate and shipped snapshot counts each node once. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Ownership graph cycles terminate and shipped snapshot counts each node once. Remaining verification: Native very-large ownership graph stress not run.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 语义/预算 assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/semantic/core.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Ownership graph cycles terminate and shipped snapshot counts each node once."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/semantic/core.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T043",
+    "phase": "U3",
+    "scenario": "visibility 分类",
+    "assertion": "aria-hidden、display、inert 与 actionability 不混成一个判断。",
+    "requiredLayer": "JS",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Semantic and legacy wait tests distinguish inherited visibility, accessibility exposure, inert, enabled and editable. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Semantic and legacy wait tests distinguish inherited visibility, accessibility exposure, inert, enabled and editable.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Semantic and legacy wait tests distinguish inherited visibility, accessibility exposure, inert, enabled and editable. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Semantic and legacy wait tests distinguish inherited visibility, accessibility exposure, inert, enabled and editable. Remaining verification: Native CSS/platform-specific visibility permutations not run.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified JS assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/semantic/core.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Semantic and legacy wait tests distinguish inherited visibility, accessibility exposure, inert, enabled and editable."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/semantic/core.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T044",
+    "phase": "U3",
+    "scenario": "同名按钮严格失败",
+    "assertion": "多候选不是默认取第一个。",
+    "requiredLayer": "JS/原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Ambiguous strict workflow/scopes and modern legacy action reject before dispatch. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Ambiguous strict workflow/scopes and modern legacy action reject before dispatch.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Ambiguous strict workflow/scopes and modern legacy action reject before dispatch. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Ambiguous strict workflow/scopes and modern legacy action reject before dispatch. Remaining verification: Native duplicate-name no-business-effect scenario pending.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "Required native scenario has not been executed or established. Native duplicate-name no-business-effect scenario pending.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/semantic/core.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Ambiguous strict workflow/scopes and modern legacy action reject before dispatch."
+    ],
+    "unverifiedAssertions": [
+      "Native duplicate-name no-business-effect scenario pending."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/semantic/core.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T045",
+    "phase": "U3",
+    "scenario": "scope 与 entity 交集",
+    "assertion": "嵌套弹窗及实体约束不被并集匹配绕过。",
+    "requiredLayer": "JS",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Scope/name/role/entity intersect; nested scope ambiguity cannot broaden target selection. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Scope/name/role/entity intersect; nested scope ambiguity cannot broaden target selection.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Scope/name/role/entity intersect; nested scope ambiguity cannot broaden target selection. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Scope/name/role/entity intersect; nested scope ambiguity cannot broaden target selection. Remaining verification: No additional native scope corpus.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified JS assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/semantic/core.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Scope/name/role/entity intersect; nested scope ambiguity cannot broaden target selection."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/semantic/core.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T046",
+    "phase": "U3",
+    "scenario": "虚拟节点复用",
+    "assertion": "同一 DOM 节点的新实体不能被旧目标操作。",
+    "requiredLayer": "原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Workflow entity reuse and modern ref replaced/detached/page/version identity tests reject stale nodes. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Workflow entity reuse and modern ref replaced/detached/page/version identity tests reject stale nodes.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Workflow entity reuse and modern ref replaced/detached/page/version identity tests reject stale nodes. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Workflow entity reuse and modern ref replaced/detached/page/version identity tests reject stale nodes. Remaining verification: Required real native virtual-list reuse remains unrun.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "Required native scenario has not been executed or established. Required real native virtual-list reuse remains unrun.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/semantic/core.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Workflow entity reuse and modern ref replaced/detached/page/version identity tests reject stale nodes."
+    ],
+    "unverifiedAssertions": [
+      "Required real native virtual-list reuse remains unrun."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/semantic/core.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T047",
+    "phase": "U3",
+    "scenario": "动作前重解析",
+    "assertion": "focus 导致节点替换时不操作过期对象。",
+    "requiredLayer": "原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Focus replacement, redirected focus and beforeinput replacement cannot become successful fills. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Focus replacement, redirected focus and beforeinput replacement cannot become successful fills.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Focus replacement, redirected focus and beforeinput replacement cannot become successful fills. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Focus replacement, redirected focus and beforeinput replacement cannot become successful fills. Remaining verification: Required native focus-time replacement scenario unrun.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "Required native scenario has not been executed or established. Required native focus-time replacement scenario unrun.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/input.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Focus replacement, redirected focus and beforeinput replacement cannot become successful fills."
+    ],
+    "unverifiedAssertions": [
+      "Required native focus-time replacement scenario unrun."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/input.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T048",
+    "phase": "U3",
+    "scenario": "旧 AI 能力保留",
+    "assertion": "token split/search/React/portal/overlay fixture 不回归。",
+    "requiredLayer": "回归/原生",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Token split/subtrees/refs/React/portal/overlay browser corpus and 27 workflow browser tests pass; current native React controlled input reaches Rust exactly once. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Token split/subtrees/refs/React/portal/overlay browser corpus and 27 workflow browser tests pass; current native React controlled input reaches Rust exactly once.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/macos-workflow-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Token split/subtrees/refs/React/portal/overlay browser corpus and 27 workflow browser tests pass; current native React controlled input reaches Rust exactly once. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Token split/subtrees/refs/React/portal/overlay browser corpus and 27 workflow browser tests pass; current native React controlled input reaches Rust exactly once. Remaining verification: Native portal/overlay/virtual-list/token-split coverage remains additional validation.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/macos-workflow-native.json",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "macOS: Real React controlled input verified; native portal/overlay/token-split corpus remains. Required Windows/Linux GUI verification has not run.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/semantic/core.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/macos-workflow-native.json",
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Seventh-run8actual Wry legacy cases pass controlled fill/save,per-step comparison,runKey/dedup/reconnect,cancel/slow response,and unknown-write quarantine. Synthetic DOM workflow input is distinct from OS picker input. Native checkpoint-CAS and broader semantic fixture permutations remain unrun.",
+        "remainingAssertions": [
+          "Native checkpoint CAS and full snapshot/portal/overlay failure matrix are not reached."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "priorEvidenceNote": "Real React controlled input verified; native portal/overlay/token-split corpus remains.",
+        "priorEvidenceScope": "Historical macOS observation; fifth-run outcome and pending fixes are stated in the current note."
+      },
+      "windows": {
+        "status": "partial",
+        "evidence": [],
+        "note": "This desktop platform executes native tests in seventh CI,but this requirement-specific scenario has not been run. No platform-unavailability blocker is asserted.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "coverage": "unverified_scenario",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "partial",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json",
+          "docs/upgrade-evidence/ci-fifth-receipt.json",
+          "docs/upgrade-evidence/ci-seventh-receipt.json"
+        ],
+        "note": "Seventh-run8actual Wry legacy cases pass controlled fill/save,per-step comparison,runKey/dedup/reconnect,cancel/slow response,and unknown-write quarantine. Synthetic DOM workflow input is distinct from OS picker input. Native checkpoint-CAS and broader semantic fixture permutations remain unrun.",
+        "remainingAssertions": [
+          "Native checkpoint CAS and full snapshot/portal/overlay failure matrix are not reached."
+        ],
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Token split/subtrees/refs/React/portal/overlay browser corpus and 27 workflow browser tests pass; current native React controlled input reaches Rust exactly once."
+    ],
+    "unverifiedAssertions": [
+      "Native portal/overlay/virtual-list/token-split coverage remains additional validation."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": true,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log",
+      "docs/upgrade-evidence/macos-workflow-native.json"
+    ],
+    "assertionSources": [
+      "plugin/tests/semantic/core.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T049",
+    "phase": "U3",
+    "scenario": "不支持的树边界",
+    "assertion": "closed shadow/iframe 等不静默当 light DOM 成功。",
+    "requiredLayer": "合约",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Shadow/frame traversal requests reject explicitly; host-only selection boundaries declared. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Shadow/frame traversal requests reject explicitly; host-only selection boundaries declared.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Shadow/frame traversal requests reject explicitly; host-only selection boundaries declared. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Shadow/frame traversal requests reject explicitly; host-only selection boundaries declared. Remaining verification: No claim of closed shadow or cross-origin iframe traversal support.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 合约 assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/semantic/core.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "The requirement-specific assertions described for this row are reached by the relevant seventh-run commands/native cases.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Shadow/frame traversal requests reject explicitly; host-only selection boundaries declared."
+    ],
+    "unverifiedAssertions": [],
+    "acceptanceStatus": "passed",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/semantic/core.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  },
+  {
+    "id": "UP-T050",
+    "phase": "U3",
+    "scenario": "超大语义树",
+    "assertion": "预算到达时可控退出，不卡死 WebView。",
+    "requiredLayer": "性能/故障",
+    "implemented": {
+      "status": "complete",
+      "evidence": [
+        "plugin/src/semantic/core.js",
+        "plugin/src/workflow/page.js",
+        "plugin/src/bridge/page.js"
+      ],
+      "note": "Implementation is present. Reference production code d36aaf8 passes all30hosted jobs; the144individual assertion scopes remain independent."
+    },
+    "unitVerified": {
+      "status": "passed",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Traversal and name budgets reject incomplete candidates and unavailable giant names. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Traversal and name budgets reject incomplete candidates and unavailable giant names.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "integrationVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/v016-js-tests.log",
+        "docs/upgrade-evidence/v016-workspace-tests.log",
+        "docs/upgrade-evidence/final-verification-summary.json",
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Prior verified assertions: Traversal and name budgets reject incomplete candidates and unavailable giant names. Current checkpoint: applicable seventh-run unit/helper/browser/service/adapter jobs pass at d36aaf8. Native scope and remaining scenarios are recorded separately.",
+      "priorEvidenceNote": "Traversal and name budgets reject incomplete candidates and unavailable giant names. Remaining verification: Native WebView responsiveness/performance under huge semantic tree not measured.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "nativeVerified": {
+      "status": "not_applicable",
+      "evidence": [
+        "docs/upgrade-evidence/final-verification-summary.json"
+      ],
+      "note": "Seventh-run native assertions and remaining requirement-specific scenarios are separately recorded by platform. No platform is reported unavailable; unrun scenarios remain partial. Earlier failures are superseded by current reached evidence.",
+      "priorEvidenceNote": "No native execution is required to establish the specified 性能/故障 assertion; no browser/mock result is relabelled native.",
+      "priorEvidenceScope": "Historical pre-hosted-CI checkpoint; platform-unrun statements here are superseded by current nativePlatforms and the fifth-run receipt."
+    },
+    "ciVerified": {
+      "status": "partial",
+      "evidence": [
+        "docs/upgrade-evidence/ci-fifth-receipt.json",
+        "plugin/tests/semantic/core.test.cjs",
+        "plugin/tests/workflow/page.test.cjs",
+        "docs/upgrade-evidence/ci-seventh-receipt.json"
+      ],
+      "note": "Applicable seventh-run jobs pass,but the additional requirement-specific native/integration/fault cases listed for this row are unverified. Job success is not full-row acceptance.",
+      "checkpointHead": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+      "referenceCodeSha": "d36aaf85163ca41a57619d8eab416c6b84bac53e"
+    },
+    "nativePlatforms": {
+      "macos": {
+        "status": "not_applicable",
+        "evidence": [
+          "docs/upgrade-evidence/final-verification-summary.json"
+        ],
+        "note": "No native layer required by this contract/unit row.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "windows": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      },
+      "linux": {
+        "status": "not_applicable",
+        "evidence": [],
+        "note": "No requirement-specific reached native assertion in the supplied runs; successful builds or nearby native checks do not establish this scenario.",
+        "evidenceCheckpoint": "d36aaf85163ca41a57619d8eab416c6b84bac53e",
+        "remainingAssertions": []
+      }
+    },
+    "verificationCommands": [
+      "node plugin/tests/semantic/core.test.cjs",
+      "node plugin/tests/workflow/page.test.cjs",
+      "node --test plugin/tests/locator.test.cjs",
+      "cargo test -p tauri-plugin-connector modern_ref_resolver_never_falls_back --no-default-features -- --nocapture",
+      "npm test"
+    ],
+    "coveredAssertions": [
+      "Traversal and name budgets reject incomplete candidates and unavailable giant names."
+    ],
+    "unverifiedAssertions": [
+      "Native WebView responsiveness/performance under huge semantic tree not measured."
+    ],
+    "acceptanceStatus": "partial",
+    "nativeRequiredByTestLayer": false,
+    "historicalEvidence": [
+      "plugin/src/semantic/core.js",
+      "plugin/src/workflow/page.js",
+      "plugin/src/bridge.rs",
+      "plugin/js/locator.js",
+      "plugin/src/handlers.rs",
+      "docs/upgrade-evidence/semantic.md",
+      "docs/upgrade-evidence/semantic-browser.log",
+      "docs/upgrade-evidence/semantic-workflow-browser.log",
+      "docs/upgrade-evidence/semantic-rust.log",
+      "docs/upgrade-evidence/semantic-locator-unit.log",
+      "docs/upgrade-evidence/final-plugin-tests.log",
+      "docs/upgrade-evidence/release-gate-js-tests.log"
+    ],
+    "assertionSources": [
+      "plugin/tests/semantic/core.test.cjs",
+      "plugin/tests/workflow/page.test.cjs"
+    ]
+  }
+]

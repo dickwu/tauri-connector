@@ -7,7 +7,7 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const BOOTSTRAP: &str = include_str!("bootstrap.js");
 pub const INSTALLER: &str = include_str!("installer.js");
 pub const SEMANTIC: &str = include_str!("../semantic/core.js");
-pub const WORKFLOW: &str = include_str!("../workflow/page.js");
+pub const WORKFLOW: &str = crate::workflow::PAGE_JS;
 pub const PICKER: &str = include_str!("../picker/page.js");
 pub const GEOMETRY: &str = include_str!("../screenshot/geometry.js");
 pub const CAPTURE: &str = include_str!("../capture/page.js");
@@ -32,25 +32,31 @@ pub fn content_hash(source: &[u8]) -> String {
     format!("fnv1a64:{hash:016x}")
 }
 
+/// The sources are part of the binary, so they are hashed once per process.
 pub fn modules() -> Vec<ModuleManifest> {
-    [
-        ("semantic", SEMANTIC, vec![]),
-        ("workflow", WORKFLOW, vec!["semantic"]),
-        ("picker", PICKER, vec!["semantic"]),
-        ("ipcCapture", CAPTURE, vec![]),
-        ("geometry", GEOMETRY, vec!["semantic"]),
-    ]
-    .into_iter()
-    .map(|(module_id, source, dependencies)| ModuleManifest {
-        module_id,
-        version: "1",
-        content_hash: content_hash(source.as_bytes()),
-        dependencies,
-        install_source: "build_embedded",
-        scope: "document",
-        cleanup: "dispose_before_replacement_or_pagehide",
-    })
-    .collect()
+    static MODULES: std::sync::OnceLock<Vec<ModuleManifest>> = std::sync::OnceLock::new();
+    MODULES
+        .get_or_init(|| {
+            [
+                ("semantic", SEMANTIC, vec![]),
+                ("workflow", WORKFLOW, vec!["semantic"]),
+                ("picker", PICKER, vec!["semantic"]),
+                ("ipcCapture", CAPTURE, vec![]),
+                ("geometry", GEOMETRY, vec!["semantic"]),
+            ]
+            .into_iter()
+            .map(|(module_id, source, dependencies)| ModuleManifest {
+                module_id,
+                version: "1",
+                content_hash: content_hash(source.as_bytes()),
+                dependencies,
+                install_source: "build_embedded",
+                scope: "document",
+                cleanup: "dispose_before_replacement_or_pagehide",
+            })
+            .collect()
+        })
+        .clone()
 }
 
 pub fn bundle_hash() -> String {

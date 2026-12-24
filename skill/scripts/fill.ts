@@ -5,7 +5,7 @@
  * matches zero or several elements fails (target_not_found / ambiguous_target) instead of typing into
  * whatever happens to have focus.
  */
-import { send } from './connector';
+import { send, type Reply } from './connector.ts';
 
 const args = process.argv.slice(2);
 const windowIndex = args.indexOf('--window');
@@ -25,7 +25,7 @@ const response = await send({
   selector,
   text,
   window_id: windowId,
-});
+}).catch((error: Error): Reply => ({ error: error.message }));
 
 if (response.error !== undefined) {
   console.error(JSON.stringify({ error: response.error, outcome: response.outcome }));

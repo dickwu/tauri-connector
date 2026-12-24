@@ -12,8 +12,13 @@ export PKG_CONFIG_PATH=
 export CC_x86_64_unknown_linux_gnu="clang --target=x86_64-unknown-linux-gnu --sysroot=$task_sysroot"
 export BINDGEN_EXTRA_CLANG_ARGS_x86_64_unknown_linux_gnu="--target=x86_64-unknown-linux-gnu --sysroot=$task_sysroot"
 
-cargo check -p tauri-plugin-connector --target x86_64-unknown-linux-gnu \
-  --no-default-features --features xcap,native-screenshot --tests --locked \
-  --target-dir "$task_target_dir"
+# The feature sets of the plugin jobs in ci.yml. --all-targets instead of --tests,
+# because a test build also has what the library defines only for its tests.
+for task_features in '' xcap native-screenshot 'xcap,native-screenshot'; do
+  echo "Plugin for Linux / ${task_features:-no features}"
+  cargo check -p tauri-plugin-connector --target x86_64-unknown-linux-gnu \
+    --no-default-features --features "$task_features" --all-targets --locked \
+    --target-dir "$task_target_dir"
+done
 cargo check --manifest-path examples/workflow-fixture/Cargo.toml \
   --target x86_64-unknown-linux-gnu --locked --target-dir "$task_target_dir"

@@ -2,7 +2,7 @@
 /** Find elements by selector. Args: <selector> [strategy]
  *  strategy: css (default) | xpath | text
  */
-import { sendAndPrint } from './connector';
+import { sendAndPrint } from './connector.ts';
 
 const selector = process.argv[2];
 if (!selector) {

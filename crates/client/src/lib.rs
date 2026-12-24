@@ -4,27 +4,44 @@
 //! running Tauri app's connector plugin over WebSocket.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Map, Value};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::WebSocketStream;
 
 pub mod batch;
 pub mod discovery;
+pub mod error;
 pub mod identity;
 pub mod inspection;
+pub mod mcp_protocol;
 pub mod outcome;
 pub mod ports;
 pub mod project;
 pub mod screen;
+pub mod setup;
+pub mod tool_command;
 pub mod workflow;
 
-const DEFAULT_TIMEOUT_MS: u64 = 35_000;
+pub use error::ConnectorError;
+use outcome::ExecutionOutcome;
+
+/// Longest wait for a connection to be usable: socket, handshake and, for a
+/// pinned app, its identity.
+pub const CONNECT_TIMEOUT_MS: u64 = 2_000;
+
+/// Largest WebSocket message the client and the plugin send or accept. The
+/// plugin answers `response_too_large` instead of sending more.
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Page-side `execute_js` deadline the plugin applies when none is given.
 pub const DEFAULT_EVAL_TIMEOUT_MS: u64 = 30_000;
@@ -41,26 +58,100 @@ pub const LEASE_QUEUE_WAIT_MS: u64 = 15_000;
 /// itself (no late settlement, no explicit `resources release`).
 pub const QUARANTINE_TTL_MS: u64 = 60_000;
 
+/// Client wait for a command whose own work may take `operation_ms`: the
+/// plugin's lease queue, the work, then a margin for the typed reply. A
+/// client that gives up earlier reports an unknown outcome for a command
+/// that still runs.
+pub const fn command_timeout_ms(operation_ms: u64) -> u64 {
+    LEASE_QUEUE_WAIT_MS
+        .saturating_add(operation_ms)
+        .saturating_add(EVAL_CLIENT_MARGIN_MS)
+}
+
 /// Client wait for a protected `webview_screenshot` with the given capture
-/// deadline: the lease queue, then the capture, then a reply margin, so a
-/// long eval holding the window ends as the plugin's `resource_busy`
-/// instead of a client-side timeout.
+/// deadline.
 pub fn screenshot_client_timeout_ms(capture_timeout_ms: Option<u64>) -> u64 {
-    LEASE_QUEUE_WAIT_MS + capture_timeout_ms.unwrap_or(10_000).min(30_000) + EVAL_CLIENT_MARGIN_MS
+    command_timeout_ms(capture_timeout_ms.unwrap_or(10_000).min(30_000))
 }
 
 /// Client wait for an `execute_js` with the given page deadline.
 pub fn eval_client_timeout_ms(page_timeout_ms: Option<u64>) -> u64 {
-    page_timeout_ms
-        .unwrap_or(DEFAULT_EVAL_TIMEOUT_MS)
-        .clamp(1, MAX_EVAL_TIMEOUT_MS)
-        + EVAL_CLIENT_MARGIN_MS
+    command_timeout_ms(
+        page_timeout_ms
+            .unwrap_or(DEFAULT_EVAL_TIMEOUT_MS)
+            .clamp(1, MAX_EVAL_TIMEOUT_MS),
+    )
 }
 
-type _WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+/// Open a plugin's WebSocket with the message limits both sides share.
+async fn open_socket(
+    host: &str,
+    port: u16,
+    limit: Duration,
+) -> Result<WebSocketStream<TcpStream>, ConnectorError> {
+    let limits = WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_MESSAGE_BYTES));
+    let address = format!("{host}:{port}");
+    // On this machine a connection stays pending when too many wait for a
+    // paused app. Elsewhere that says nothing: another machine may be off, and
+    // Windows reports a refusal only after about two seconds.
+    let mut taken = !cfg!(windows) && discovery::is_local(host);
+    let connecting = async {
+        let stream = TcpStream::connect(&address).await?;
+        taken = true;
+        let url = format!("ws://{address}");
+        tokio_tungstenite::client_async_with_config(url, stream, Some(limits)).await
+    };
+    match tokio::time::timeout(limit, connecting).await {
+        Ok(Ok((socket, _))) => Ok(socket),
+        Ok(Err(error)) => Err(ConnectorError::parse(&format!(
+            "WebSocket connection failed: {address}: {error}"
+        ))),
+        Err(_) => Err(no_answer(host, port, taken.then_some(limit))),
+    }
+}
+
+/// `silent` is how long something that took the connection said nothing.
+fn no_answer(host: &str, port: u16, silent: Option<Duration>) -> ConnectorError {
+    let text = format!("WebSocket connection failed: no answer from {host}:{port}");
+    match silent {
+        Some(limit) => ConnectorError::silence(&format!(
+            "{text} within {} s. The app may be paused in a debugger, or the machine may be busy. Try again",
+            limit.as_secs_f64()
+        )),
+        None => ConnectorError::parse(&text),
+    }
+}
+
+/// A command's result and, from plugins that report it, what is known about
+/// its execution. Inspection and workflow commands report no outcome.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reply {
+    pub result: Value,
+    pub outcome: Option<ExecutionOutcome>,
+}
+
+fn read_reply(mut response: Map<String, Value>) -> Result<Reply, ConnectorError> {
+    let mut outcome = response.remove("outcome");
+    if let Some(error) = response.remove("error") {
+        return Err(ConnectorError::from_reply(&error, outcome.as_ref()));
+    }
+    let result = response.remove("result").unwrap_or(Value::Null);
+    // Plugins up to 0.17.12 send the result a second time as `outcome.data`.
+    if let Some(Value::Object(outcome)) = &mut outcome {
+        if outcome.get("data") == Some(&result) {
+            outcome.remove("data");
+        }
+    }
+    Ok(Reply {
+        result,
+        outcome: outcome.and_then(|outcome| ExecutionOutcome::deserialize(outcome).ok()),
+    })
+}
 
 struct PendingRequest {
-    tx: oneshot::Sender<Result<Value, String>>,
+    tx: oneshot::Sender<Result<Reply, ConnectorError>>,
 }
 
 type PendingMap = Arc<Mutex<HashMap<String, PendingRequest>>>;
@@ -77,11 +168,15 @@ impl Drop for PendingGuard {
     }
 }
 
+/// Once a request is queued, losing its reply cannot prove that it did not run.
+fn reply_lost(reason: &str, request_id: &str) -> String {
+    format!("outcome_unknown: {reason} (requestId: {request_id}); remote execution may continue")
+}
+
 fn reject_pending(pending: &PendingMap, reason: &str) {
     for (id, req) in pending.lock().unwrap().drain() {
-        let _ = req.tx.send(Err(format!(
-            "outcome_unknown: {reason} (requestId: {id}); remote execution may continue"
-        )));
+        let error = ConnectorError::parse(&reply_lost(reason, &id));
+        let _ = req.tx.send(Err(error));
     }
 }
 
@@ -91,6 +186,9 @@ pub struct ConnectorClient {
     pending: PendingMap,
     _reader_handle: Option<tokio::task::JoinHandle<()>>,
     expected_instance: Mutex<Option<String>>,
+    /// This connection's app reported its identity and speaks the inspection
+    /// protocol, so [`Self::inspect`] need not ask again.
+    verified: AtomicBool,
 }
 
 impl ConnectorClient {
@@ -100,22 +198,36 @@ impl ConnectorClient {
             pending: Arc::new(Mutex::new(HashMap::new())),
             _reader_handle: None,
             expected_instance: Mutex::new(None),
+            verified: AtomicBool::new(false),
         }
     }
 
-    /// Connect to the plugin's WebSocket server.
+    /// Connect to the plugin's WebSocket server, within
+    /// [`CONNECT_TIMEOUT_MS`].
     pub async fn connect(&mut self, host: &str, port: u16) -> Result<(), String> {
+        Ok(self.open(host, port).await?)
+    }
+
+    /// [`Self::connect`] with a typed error, which tells an app that does not
+    /// react from one that is gone (see [`ConnectorError::is_silence`]).
+    pub async fn open(&mut self, host: &str, port: u16) -> Result<(), ConnectorError> {
+        let limit = Duration::from_millis(CONNECT_TIMEOUT_MS);
+        self.open_within(host, port, limit).await
+    }
+
+    async fn open_within(
+        &mut self,
+        host: &str,
+        port: u16,
+        limit: Duration,
+    ) -> Result<(), ConnectorError> {
+        let deadline = Instant::now() + limit;
         self.disconnect().await;
         // An old I/O task finishing concurrently must not reject requests made
         // on the replacement connection.
         self.pending = Arc::new(Mutex::new(HashMap::new()));
 
-        let url = format!("ws://{host}:{port}");
-        let (ws, _) = tokio_tungstenite::connect_async(&url)
-            .await
-            .map_err(|e| format!("WebSocket connection failed: {e}"))?;
-
-        let (ws_write, ws_read) = ws.split();
+        let (ws_write, ws_read) = open_socket(host, port, limit).await?.split();
 
         // One task owns both halves: exiting either direction drops the other,
         // closes the queue, and releases all waiters. No detached writer remains.
@@ -139,19 +251,11 @@ impl ConnectorClient {
                     inbound = ws_read.next() => {
                         match inbound {
                             Some(Ok(Message::Text(text))) => {
-                                if let Ok(response) = serde_json::from_str::<Value>(&text) {
+                                if let Ok(response) = serde_json::from_str::<Map<String, Value>>(&text) {
                                     let id = response.get("id").and_then(Value::as_str).unwrap_or("");
-                                    if let Some(req) = pending.lock().unwrap().remove(id) {
-                                        let result = if let Some(error) = response.get("error") {
-                                            if let Some(outcome) = response.get("outcome") {
-                                                Err(serde_json::json!({ "error": error, "outcome": outcome }).to_string())
-                                            } else {
-                                                Err(error.as_str().unwrap_or("Unknown error").to_string())
-                                            }
-                                        } else {
-                                            Ok(response.get("result").cloned().unwrap_or(Value::Null))
-                                        };
-                                        let _ = req.tx.send(result);
+                                    let waiting = pending.lock().unwrap().remove(id);
+                                    if let Some(req) = waiting {
+                                        let _ = req.tx.send(read_reply(response));
                                     }
                                 }
                             }
@@ -169,10 +273,14 @@ impl ConnectorClient {
         self._reader_handle = Some(reader_handle);
         let pinned = self.expected_instance.lock().unwrap().is_some();
         if pinned {
-            let token = std::env::var("TAURI_CONNECTOR_WORKFLOW_TOKEN").ok();
-            if let Err(error) = self.verify_app_identity(token.as_deref()).await {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if let Err(error) = self.identify(None, left).await {
+                let silent = self.is_connected().then_some(limit);
                 self.disconnect().await;
-                return Err(error);
+                return Err(match error.code() {
+                    "outcome_unknown" => no_answer(host, port, silent),
+                    _ => error,
+                });
             }
         }
         Ok(())
@@ -193,18 +301,39 @@ impl ConnectorClient {
         &self,
         auth_token: Option<&str>,
     ) -> Result<identity::AppIdentity, String> {
+        Ok(self
+            .identify(auth_token, Duration::from_millis(2_000))
+            .await?)
+    }
+
+    /// Ask the app who it is, with `auth_token` or the environment's, and
+    /// hold this client to the answer.
+    async fn identify(
+        &self,
+        auth_token: Option<&str>,
+        wait: Duration,
+    ) -> Result<identity::AppIdentity, ConnectorError> {
         let mut args = serde_json::json!({});
-        if let Some(token) = auth_token {
+        if let Some(token) = auth_token
+            .map(str::to_owned)
+            .or_else(discovery::workflow_token)
+        {
             args["authToken"] = serde_json::json!(token);
         }
-        let identity = identity::AppIdentity::parse(
-            self.send_with_timeout(
+        let reply = self
+            .call(
                 serde_json::json!({"type":"inspection","operation":"app_identity","args":args}),
-                2000,
+                wait.as_millis() as u64,
             )
-            .await?,
-        )?;
-        self.bind_instance(&identity.app_instance_id)?;
+            .await?;
+        let identity = identity::AppIdentity::parse(reply.result)
+            .map_err(|error| ConnectorError::parse(&error))?;
+        self.bind_instance(&identity.app_instance_id)
+            .map_err(|error| ConnectorError::parse(&error))?;
+        self.verified.store(
+            identity.inspection_protocol_version == inspection::INSPECTION_PROTOCOL_VERSION,
+            Ordering::Relaxed,
+        );
         Ok(identity)
     }
 
@@ -216,7 +345,7 @@ impl ConnectorClient {
             return Err("invalid_arguments: arguments must be an object".into());
         }
         if args.get("authToken").is_none() {
-            if let Ok(token) = std::env::var("TAURI_CONNECTOR_WORKFLOW_TOKEN") {
+            if let Some(token) = discovery::workflow_token() {
                 args["authToken"] = serde_json::json!(token);
             }
         }
@@ -244,21 +373,26 @@ impl ConnectorClient {
                 args["requestKey"] = serde_json::json!(inspection::new_request_key());
             }
         }
-        let capabilities = self
-            .send_with_timeout(serde_json::json!({"type":"bridge_status"}), 2000)
-            .await?;
-        if capabilities
-            .get("inspectionProtocolVersion")
-            .and_then(Value::as_u64)
-            != Some(inspection::INSPECTION_PROTOCOL_VERSION)
-        {
-            return Err(format!("capability_unavailable: connected app's tauri-plugin-connector predates inspection protocol v1 (added in {}); upgrade the host app's plugin (0.17.2 or later recommended) and restart it", discovery::IDENTITY_PLUGIN_VERSION));
+        let verified = self.verified.load(Ordering::Relaxed);
+        if !verified {
+            let capabilities = self
+                .send_with_timeout(serde_json::json!({"type":"bridge_status"}), 2000)
+                .await?;
+            if capabilities
+                .get("inspectionProtocolVersion")
+                .and_then(Value::as_u64)
+                != Some(inspection::INSPECTION_PROTOCOL_VERSION)
+            {
+                return Err(format!("capability_unavailable: connected app's tauri-plugin-connector predates inspection protocol v1 (added in {}); upgrade the host app's plugin (0.17.2 or later recommended) and restart it", discovery::IDENTITY_PLUGIN_VERSION));
+            }
         }
-        let identity = self
-            .verify_app_identity(args.get("authToken").and_then(Value::as_str))
-            .await?;
-        if operation == "app_identity" {
-            return Ok(serde_json::json!(identity));
+        if !verified || operation == "app_identity" {
+            let identity = self
+                .verify_app_identity(args.get("authToken").and_then(Value::as_str))
+                .await?;
+            if operation == "app_identity" {
+                return Ok(serde_json::json!(identity));
+            }
         }
         let wait_ms = args
             .get("waitMs")
@@ -268,7 +402,7 @@ impl ConnectorClient {
         let transport_timeout = if operation == "webview_screenshot" {
             screenshot_client_timeout_ms(args.get("timeoutMs").and_then(Value::as_u64))
         } else {
-            wait_ms + 15000
+            command_timeout_ms(wait_ms + 10_000)
         };
         let recovery_key = args.get("requestKey").cloned();
         self.send_with_timeout(
@@ -296,6 +430,7 @@ impl ConnectorClient {
     /// Disconnect from the WebSocket server.
     pub async fn disconnect(&mut self) {
         self.write_tx = None;
+        self.verified.store(false, Ordering::Relaxed);
         if let Some(handle) = self._reader_handle.take() {
             handle.abort();
         }
@@ -307,29 +442,44 @@ impl ConnectorClient {
         self.write_tx.as_ref().is_some_and(|tx| !tx.is_closed())
     }
 
-    /// Send a command and wait for a response.
+    /// Send a command and wait for a response as long as that command may take
+    /// (see [`tool_command::client_timeout_ms`]).
     pub async fn send(&self, command: Value) -> Result<Value, String> {
-        self.send_with_timeout(command, DEFAULT_TIMEOUT_MS).await
+        let timeout_ms = tool_command::client_timeout_ms(&command);
+        self.send_with_timeout(command, timeout_ms).await
     }
 
-    /// Send a command with a custom timeout.
+    /// Send a command with a custom timeout (see [`command_timeout_ms`]).
     pub async fn send_with_timeout(
         &self,
         command: Value,
         timeout_ms: u64,
     ) -> Result<Value, String> {
+        Ok(self.call(command, timeout_ms).await?.result)
+    }
+
+    /// Send a command and wait for its typed reply. `timeout_ms` should cover
+    /// the plugin's queue too: see [`command_timeout_ms`].
+    pub async fn call(&self, command: Value, timeout_ms: u64) -> Result<Reply, ConnectorError> {
         // Validate and serialize before registering any request state.
-        let mut msg = match command {
-            Value::Object(map) => map,
-            _ => return Err("Command must be a JSON object".to_string()),
+        let Value::Object(mut msg) = command else {
+            return Err(ConnectorError::parse("Command must be a JSON object"));
         };
         let write_tx = self
             .write_tx
             .as_ref()
-            .ok_or_else(|| "Not connected".to_string())?;
+            .ok_or_else(|| ConnectorError::parse("Not connected"))?;
         let id = uuid::Uuid::new_v4().to_string();
         msg.insert("id".to_string(), Value::String(id.clone()));
-        let json = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
+        let json = Value::Object(msg).to_string();
+        if json.len() > MAX_MESSAGE_BYTES {
+            // The plugin would stop reading, and every other call with it.
+            return Err(ConnectorError::parse(&format!(
+                "invalid_arguments: the request is {} MiB, over the {} MiB limit. Send less at once",
+                json.len().div_ceil(1 << 20),
+                MAX_MESSAGE_BYTES >> 20
+            )));
+        }
         let (tx, rx) = oneshot::channel();
         self.pending
             .lock()
@@ -341,13 +491,18 @@ impl ConnectorClient {
         };
         write_tx
             .send(json)
-            .map_err(|_| "not_dispatched: Send failed: connection closed".to_string())?;
+            .map_err(|_| ConnectorError::parse("not_dispatched: Send failed: connection closed"))?;
 
-        // Once queued, a timeout or connection loss cannot prove non-execution.
         match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
             Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err(format!("outcome_unknown: Response channel closed (requestId: {id}); remote execution may continue")),
-            Err(_) => Err(with_lock_note(format!("outcome_unknown: Request timeout (requestId: {id}); remote execution may continue"))),
+            Ok(Err(_)) => Err(ConnectorError::parse(&reply_lost(
+                "Response channel closed",
+                &id,
+            ))),
+            Err(_) => Err(ConnectorError::parse(&with_lock_note(reply_lost(
+                "Request timeout",
+                &id,
+            )))),
         }
     }
 }
@@ -386,10 +541,12 @@ mod transport_tests {
         assert_eq!(super::screenshot_client_timeout_ms(None), 30_000);
         assert_eq!(super::screenshot_client_timeout_ms(Some(99_000)), 50_000);
         assert!(super::screenshot_client_timeout_ms(Some(1)) > super::LEASE_QUEUE_WAIT_MS);
-        assert_eq!(super::eval_client_timeout_ms(None), 35_000);
-        assert_eq!(super::eval_client_timeout_ms(Some(120_000)), 125_000);
-        assert_eq!(super::eval_client_timeout_ms(Some(0)), 5_001);
-        assert_eq!(super::eval_client_timeout_ms(Some(u64::MAX)), 605_000);
+        // The same holds for an eval: 15 s in the queue, then its own time.
+        assert_eq!(super::eval_client_timeout_ms(None), 50_000);
+        assert_eq!(super::eval_client_timeout_ms(Some(120_000)), 140_000);
+        assert_eq!(super::eval_client_timeout_ms(Some(0)), 20_001);
+        assert_eq!(super::eval_client_timeout_ms(Some(u64::MAX)), 620_000);
+        assert_eq!(super::command_timeout_ms(u64::MAX), u64::MAX);
     }
 
     use super::*;
@@ -509,6 +666,202 @@ mod transport_tests {
     }
 
     #[tokio::test]
+    async fn a_reply_carries_its_outcome_and_the_result_only_once() {
+        let outcome = json!({"execution":"completed", "verification":"not_requested",
+            "effect":"none", "data":{"saved":true}, "warnings":["slow page"]});
+        let (client, server) =
+            fixture_client(Some(json!({"result":{"saved":true}, "outcome":outcome}))).await;
+        let reply = client.call(json!({"type":"write"}), 30_000).await.unwrap();
+        assert_eq!(reply.result, json!({"saved":true}));
+        let outcome = reply.outcome.expect("outcome");
+        assert!(outcome.is_success(false));
+        assert_eq!(outcome.warnings, ["slow page"]);
+        assert_eq!(outcome.data, Value::Null);
+        server.await.unwrap();
+
+        let (client, server) = fixture_client(Some(json!({"result":7}))).await;
+        let reply = client.call(json!({"type":"inspection"}), 30_000).await;
+        assert_eq!(
+            reply,
+            Ok(Reply {
+                result: json!(7),
+                outcome: None
+            })
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_says_whether_the_command_ran() {
+        let refused = json!({"execution":"not_dispatched", "verification":"not_requested",
+            "effect":"none", "error":{"code":"resource_busy", "stage":"acquiring", "message":"held"}});
+        let (client, server) =
+            fixture_client(Some(json!({"error":"held", "outcome":refused}))).await;
+        let error = client
+            .call(json!({"type":"write"}), 30_000)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "resource_busy");
+        let execution = |error: &ConnectorError| error.outcome().map(|o| o.execution);
+        assert_eq!(
+            execution(&error),
+            Some(outcome::ExecutionStatus::NotDispatched)
+        );
+        server.await.unwrap();
+        // The client learns only a moment later that the app has hung up.
+        while client.is_connected() {
+            tokio::task::yield_now().await;
+        }
+
+        let error = client
+            .call(json!({"type":"write"}), 30_000)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "not_dispatched");
+        let (client, server) = fixture_client(None).await;
+        let error = client
+            .call(json!({"type":"write"}), 30_000)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "outcome_unknown");
+        assert_eq!(
+            execution(&error),
+            Some(outcome::ExecutionStatus::OutcomeUnknown)
+        );
+        server.await.unwrap();
+        let error = ConnectorClient::new()
+            .call(json!({"type":"write"}), 30_000)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), "not_connected");
+    }
+
+    #[tokio::test]
+    async fn a_reply_larger_than_the_default_frame_limit_arrives() {
+        let text = "x".repeat(17 * 1024 * 1024);
+        let (client, server) = fixture_client(Some(json!({"result":text}))).await;
+        let reply = client.call(json!({"type":"read"}), 30_000).await.unwrap();
+        assert_eq!(reply.result.as_str().map(str::len), Some(17 * 1024 * 1024));
+        server.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn send_waits_as_long_as_the_command_may_take() {
+        let (client, _sent) = queued_client();
+        let started = Instant::now();
+        let command = json!({"type":"ipc_execute_command","command":"sync","timeout_ms":60_000});
+        let error = client.send(command).await.unwrap_err();
+        assert!(error.starts_with("outcome_unknown"), "{error}");
+        // The plugin's queue, the command itself and a margin.
+        assert_eq!(started.elapsed().as_secs(), 15 + 60 + 5);
+    }
+
+    #[tokio::test]
+    async fn a_request_over_the_message_limit_is_not_sent() {
+        let (client, mut sent) = queued_client();
+        let script = "x".repeat(MAX_MESSAGE_BYTES);
+        let command = json!({"type":"execute_js","script":script});
+        let error = client.call(command, 10).await.unwrap_err();
+        assert_eq!(error.code(), "invalid_arguments");
+        let execution = error.outcome().unwrap().execution;
+        assert_eq!(execution, outcome::ExecutionStatus::NotDispatched);
+        let text = error.to_string();
+        assert!(text.contains("65 MiB, over the 64 MiB limit"), "{text}");
+        assert!(sent.try_recv().is_err());
+        assert!(client.pending.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn connecting_gives_up_when_nobody_answers() {
+        // One port accepts and stays silent; the other completes the handshake
+        // and then never confirms which app it is.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mute_port = mute.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (stream, _) = mute.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(_)) = socket.next().await {}
+        });
+        let mut refused = ConnectorClient::new();
+        let mut unanswered = ConnectorClient::new();
+        let mut unidentified = ConnectorClient::new();
+        unidentified.bind_instance("expected").unwrap();
+        let silent_port = silent.local_addr().unwrap().port();
+        // A locked screen suspends the page, not the plugin that answers here.
+        screen::force_screen_locked(Some(Some(true)));
+        let started = Instant::now();
+        let (first, second) = tokio::join!(
+            unanswered.open("127.0.0.1", silent_port),
+            unidentified.open("127.0.0.1", mute_port),
+        );
+        let waited = started.elapsed();
+        assert!(
+            waited < Duration::from_millis(CONNECT_TIMEOUT_MS + 3_000),
+            "{waited:?}"
+        );
+        for (answer, port) in [(first, silent_port), (second, mute_port)] {
+            let error = answer.unwrap_err();
+            assert_eq!(error.code(), "connection_failed");
+            assert!(error.is_silence());
+            assert_eq!(
+                error.to_string(),
+                format!("WebSocket connection failed: no answer from 127.0.0.1:{port} within 2 s. The app may be paused in a debugger, or the machine may be busy. Try again")
+            );
+        }
+        assert!(!unanswered.is_connected() && !unidentified.is_connected());
+        server.await.unwrap();
+        // Nothing listens there.
+        let error = refused.open("127.0.0.1", 1).await.unwrap_err();
+        assert_eq!(error.code(), "connection_failed");
+        assert!(!error.is_silence());
+        assert!(error.to_string().contains("127.0.0.1:1"), "{error}");
+        screen::force_screen_locked(None);
+    }
+
+    #[tokio::test]
+    async fn a_port_is_silent_only_if_something_there_took_the_connection() {
+        // Hangs up when it is asked which app it is.
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hangs_up = server.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (stream, _) = server.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.next().await;
+        });
+        let mut cases = vec![("127.0.0.1", hangs_up, false)];
+        // The system takes connections for a paused app until too many wait.
+        let listen = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (paused, full) = (listen(), listen());
+        if cfg!(unix) {
+            let paused = paused.local_addr().unwrap().port();
+            let address = full.local_addr().unwrap();
+            let wait = Duration::from_millis(200);
+            while std::net::TcpStream::connect_timeout(&address, wait).is_ok() {}
+            // "127.1" stands for another machine: only the system's resolver
+            // knows better. One that does not react at all may be off.
+            cases.extend([
+                ("127.1", paused, true),
+                ("127.0.0.1", address.port(), true),
+                ("127.1", address.port(), false),
+            ]);
+        }
+        let open = |(host, port, silent): (&'static str, u16, bool)| async move {
+            let mut client = ConnectorClient::new();
+            client.bind_instance("expected").unwrap();
+            let error = client.open(host, port).await.unwrap_err();
+            assert_eq!(error.code(), "connection_failed");
+            assert_eq!(error.is_silence(), silent, "{host}: {error}");
+            let start = format!("WebSocket connection failed: no answer from {host}:{port}");
+            let rest = error.to_string();
+            let rest = rest.strip_prefix(&start).expect(&start);
+            assert_eq!(rest.ends_with("Try again"), silent, "{error}");
+            assert_eq!(rest.is_empty(), !silent, "{error}");
+        };
+        futures_util::future::join_all(cases.into_iter().map(open)).await;
+    }
+
+    #[tokio::test]
     async fn explicit_disconnect_releases_every_waiter() {
         let (mut client, _rx) = queued_client();
         let (tx, result) = oneshot::channel();
@@ -520,8 +873,8 @@ mod transport_tests {
         client.disconnect().await;
         assert!(!client.is_connected());
         let error = result.await.unwrap().unwrap_err();
-        assert!(error.contains("outcome_unknown"));
-        assert!(error.contains("queued-id"));
+        assert_eq!(error.code(), "outcome_unknown");
+        assert!(error.to_string().contains("queued-id"));
         assert!(client.pending.lock().unwrap().is_empty());
     }
 

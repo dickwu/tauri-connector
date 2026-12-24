@@ -1,143 +1,92 @@
 # Tauri Connector Setup
 
-For an existing app upgrade and live validation, use [references/upgrade-and-smoke.md](references/upgrade-and-smoke.md); preserve the app's existing feature names and account for shared build directories.
+Adds `tauri-plugin-connector` to a Tauri v2 project (one with `src-tauri/tauri.conf.json`) and connects an agent to it.
 
-Step-by-step guide to add tauri-connector to a Tauri v2 project. Detect the project by looking for `src-tauri/` directory and `tauri.conf.json`.
+- If the app already has the plugin, read [references/upgrade-and-smoke.md](references/upgrade-and-smoke.md) instead and keep the app's own feature names.
+- `tauri-connector doctor`, run in the project root, shows at any point what is still missing.
 
-## Step 0: Install the CLI (macOS/Linux)
+These steps keep the connector out of release builds: the dependency is optional and is only compiled with the `dev-connector` Cargo feature. The older pattern without a feature still works, see [Without a Cargo feature](#without-a-cargo-feature).
+
+## Step 0: Install the CLI
 
 ```bash
-# Homebrew (recommended)
+# macOS and Linux
 brew install dickwu/tap/tauri-connector
 
-# Or self-update if already installed
-tauri-connector update
-
-# Or build from source
-cargo build -p connector-cli --release
+# Any platform, with Rust
+cargo install connector-cli connector-mcp-server --locked
 ```
 
-This installs both `tauri-connector` (CLI) and `tauri-connector-mcp` (standalone MCP server).
+This installs `tauri-connector` (the CLI) and `tauri-connector-mcp` (the standalone MCP server). Upgrade with `brew update && brew upgrade tauri-connector`, with the same `cargo install` command, or with `tauri-connector update`, which replaces the CLI binary only.
 
-## Step 0b: Choose the registration pattern
+## Step 1: Add the dependency
 
-There are two supported patterns. **Default to the feature-gated pattern unless the user explicitly asks for the legacy form.**
-
-| Criterion | Feature-gated (recommended) | Legacy (`cfg(debug_assertions)`) |
-|---|---|---|
-| Plugin compiled in release `tauri build`? | **No** — dep is `optional` and the cargo feature is off | Yes (stripped at link time, but still pulled into the dep graph) |
-| Heavy transitive deps (xcap, libspa/pipewire, aws-sdk-s3) in release? | **No** | Yes — compiled, then mostly DCE'd |
-| Capability JSON loaded by `tauri build`? | **No** — lives outside the `capabilities/` glob | Risk of leaking unless you delete the file before shipping |
-| Needs a separate dev script? | Yes — `bun run tauri:dev` runs `tauri dev --features dev-connector` | No — plain `tauri dev` works |
-| Suggested when… | Project ships releases or cares about supply-chain hygiene | Hobby project / always-on dev builds / quickest setup |
-
-`tauri-connector doctor` recognizes both patterns. On a legacy setup it emits a non-blocking warn nudging migration. The steps below cover both — feature-gated first, legacy as **Alternative** sub-blocks.
-
-## Step 1: Add the Cargo dependency
-
-### Feature-gated (recommended)
-
-In `src-tauri/Cargo.toml`, add the dep as `optional` and declare a `dev-connector` cargo feature:
+In `src-tauri/Cargo.toml`, add these lines to the tables you already have:
 
 ```toml
 [dependencies]
-# ...
-tauri-plugin-connector = { version = "0.17.12", optional = true }
+tauri-plugin-connector = { version = "0.18.0", optional = true }
 
 [features]
-default = []
 dev-connector = ["dep:tauri-plugin-connector"]
 ```
 
-> Mobile gotcha: if you also build for Android/iOS, scope the dep to desktop only:
-> ```toml
-> [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-> tauri-plugin-connector = { version = "0.17.12", optional = true }
-> ```
+The plugin needs Tauri 2.13 or newer, which needs Rust 1.92 or newer. If the app is also built for Android or iOS, put the dependency under `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]`.
 
-### Alternative (legacy)
-
-If `tauri-plugin-connector` is already a plain dependency, leave it; the legacy pattern uses the regular form:
-
-```toml
-[dependencies]
-tauri-plugin-connector = "0.17.12"
-```
+The app's own `Cargo.toml` needs the dependency even if another crate of the workspace registers the plugin, because Tauri knows only the permissions of an app's direct dependencies. Without it the app stops at its start with `UnknownManifest { key: "connector", ... }`, or, if the capability is in `capabilities/`, the build fails with `Permission connector:default not found`.
 
 ## Step 2: Register the plugin
 
-### Feature-gated (recommended)
-
-Wrap the plugin registration in `cfg(feature = "dev-connector")`. Place it BEFORE `.invoke_handler(...)` and AFTER the initial builder creation. Define a module-level constant for the dev capability so it can be used by the runtime registration in Step 3:
-
 ```rust
 // src-tauri/src/lib.rs
-#[cfg(feature = "dev-connector")]
-const DEV_CONNECTOR_CAPABILITY: &str =
-    include_str!("../capabilities-dev/dev-connector.json");
-
 pub fn run() {
-    let mut builder = tauri::Builder::default();
+    let builder = tauri::Builder::default();
 
     #[cfg(feature = "dev-connector")]
-    {
-        builder = builder.plugin(tauri_plugin_connector::init());
-    }
+    let builder = builder.plugin(tauri_plugin_connector::init());
 
     builder
         .setup(|app| {
             #[cfg(feature = "dev-connector")]
-            app.add_capability(DEV_CONNECTOR_CAPABILITY)
-                .map_err(|e| format!("dev-connector capability: {e}"))?;
+            {
+                use tauri::Manager;
+                app.add_capability(include_str!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/capabilities-dev/dev-connector.json"
+                )))?;
+            }
             Ok(())
         })
-        .invoke_handler(/* ... */)
-        .run(/* ... */);
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
 }
 ```
 
-### Alternative (legacy)
+If the app already calls `.setup(...)`, add the `#[cfg]` block to that closure. A builder keeps only one.
 
-```rust
-#[cfg(debug_assertions)]
-{
-    builder = builder.plugin(tauri_plugin_connector::init());
-}
-```
+## Step 3: Allow the connector's commands
 
-## Step 3: Add the connector permission
-
-### Feature-gated (recommended)
-
-Create `src-tauri/capabilities-dev/dev-connector.json` (a NEW directory, **outside** `capabilities/`):
+Create `src-tauri/capabilities-dev/dev-connector.json`:
 
 ```json
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "dev-connector",
-  "description": "Permissions for tauri-plugin-connector dev tooling. Lives outside capabilities/ so tauri-build's default ./capabilities/**/* glob does NOT auto-load it. Registered at runtime via app.add_capability(include_str!(...)) gated on cfg(feature = \"dev-connector\").",
-  "windows": ["main"],
+  "description": "Development only: lets the page report to tauri-plugin-connector",
+  "windows": ["*"],
   "permissions": ["connector:default"]
 }
 ```
 
-The runtime registration (`app.add_capability(...)`) added in Step 2 is what loads this file when `--features dev-connector` is on. Plain `tauri build` skips the feature, never sees the capability — release builds no longer have to delete the file.
+Keep this file out of `src-tauri/capabilities/`. Tauri loads everything in that directory into every build, and a release build without the plugin fails on the unknown permission. Step 2 adds the file at run time instead.
 
-### Alternative (legacy)
+The page uses this permission to send console logs, IPC calls and picked elements to the plugin. Without it, scripts and screenshots still work but those stay empty, so `doctor` reports a missing permission as a failure. If you list the connector's permissions one by one, list all that `connector:default` contains.
 
-Edit `src-tauri/capabilities/default.json` (or any existing capability JSON) and add `"connector:default"` to the `permissions` array:
+The connector does not need `withGlobalTauri`, and it works under a strict Content-Security-Policy. The page also needs `core:event:allow-emit`, which is part of `core:default`: until its connection to the plugin is up, or if the policy blocks that connection, it sends its answers as Tauri events.
 
-```json
-{
-  "permissions": [
-    "connector:default"
-  ]
-}
-```
+## Step 4: Add a dev script
 
-## Step 3b: Add the dev script (feature-gated only)
-
-In `package.json`, add a script that flips the cargo feature on for `tauri dev`:
+In `package.json`:
 
 ```json
 {
@@ -147,163 +96,148 @@ In `package.json`, add a script that flips the cargo feature on for `tauri dev`:
 }
 ```
 
-From now on, `bun run tauri:dev` (or `cargo tauri dev --features dev-connector`) compiles the plugin in. Plain `bun run tauri dev` / `tauri build` skip the feature entirely.
+From now on start the app with `bun run tauri:dev`, `npm run tauri:dev` or `cargo tauri dev --features dev-connector`. Plain `tauri dev` and `tauri build` leave the connector out.
 
-## Step 4: `withGlobalTauri` (optional)
+## Step 5: Install snapdom (optional)
 
-The connector bridge, including apps with a strict Content-Security-Policy, works without `withGlobalTauri` (since 0.17.4 the runtime is delivered through native webview evaluation, which CSP does not block). Set `"withGlobalTauri": true` under the `app` section of `src-tauri/tauri.conf.json` only if you want the eval+event fallback JS execution path; `tauri-connector doctor` reports it as an optional warning. (Since 0.15 the fallback is only used before a command is dispatched; a slow, failed, or lost response is never replayed through it.) If missing, add it:
-
-```json
-{
-  "app": {
-    "withGlobalTauri": true
-  }
-}
-```
-
-## Step 5: Install snapdom (optional DOM-render fallback)
-
-Screenshots use the WebView's native snapshot (`webview_native`) or the native window capture (`window_native`), which need nothing from the frontend. `snapdom`, a DOM-to-image library, is only needed for `--source dom_rendering` and for the legacy renderer when native capture is unavailable (e.g. Wayland without permissions, or CI). `tauri-connector doctor` reports a missing snapdom as an optional warning; without it a DOM-render request fails with `capability_unavailable` / `capture_backend_unavailable` naming this remedy.
-
-Install in your frontend project:
-
-```bash
-# npm
-npm install @zumer/snapdom
-
-# bun
-bun add @zumer/snapdom
-
-# pnpm
-pnpm add @zumer/snapdom
-```
-
-**Option A (recommended):** If your project uses a bundler (Vite, webpack, etc.), no extra setup needed — the plugin uses dynamic `import('@zumer/snapdom')` automatically.
-
-**Option B (global):** If dynamic import doesn't work in your setup, expose snapdom on `window` in your app's entry point:
+Screenshots use the WebView's own snapshot or the native window capture. Both need nothing from the page. Only `source: "dom_rendering"` and the fallback renderer for systems without native capture need `@zumer/snapdom`. Install it (`npm install @zumer/snapdom`, `bun add ...` or `pnpm add ...`) and expose it in the app's entry point:
 
 ```typescript
 import { snapdom } from '@zumer/snapdom';
 window.snapdom = snapdom;
 ```
 
-## Step 6: Configure Claude Code
+A bundler does not expose it for you. Without `window.snapdom`, such a request fails and names this step. Use version 3.11.1 or newer: older ones draw more pages, or parts of them, in the wrong place, often without a warning.
 
-Add to `.mcp.json` in the project root:
+## Step 6: Connect an MCP client
+
+The plugin's own MCP server starts together with the app. Add it to `.mcp.json` in the project root:
 
 ```json
 {
   "mcpServers": {
     "tauri-connector": {
+      "type": "http",
       "url": "http://127.0.0.1:9556/mcp"
     }
   }
 }
 ```
 
-The MCP server is embedded in the plugin -- no separate command or install needed.
+`"type": "http"` is required. Claude Code reads an entry with a `url` but no `type` as a broken stdio server and skips it.
 
-If a client cannot reach the embedded HTTP server, register the standalone binary instead: `"command": "tauri-connector-mcp"` with an `env` block carrying `TAURI_CONNECTOR_HOST`, `TAURI_CONNECTOR_PORT` and, for workflows, `TAURI_CONNECTOR_WORKFLOW_TOKEN`. It forwards every call to the running app and never executes workflow steps itself.
+Use the standalone server instead when the client starts before the app, when the client does not reconnect after the app restarts (for example on every Rust rebuild), or when several apps run at once:
 
-## Step 6b: Enable application-owned workflows (optional, plugin >= 0.15)
+```json
+{
+  "mcpServers": {
+    "tauri-connector": {
+      "command": "tauri-connector-mcp",
+      "args": ["--project", "my-app"]
+    }
+  }
+}
+```
 
-The `workflow_*` MCP tools and `tauri-connector workflow` run known multi-step sequences inside the app. They stay locked until the host configures a workflow token of **at least 32 bytes** -- a shorter value is ignored (with a stderr warning) as if no token were set. Discovery, `status`, `runtime-health`, rich screenshots, picker and capture work without a token on a tokenless debug host. `workflow_capabilities` answers without a token and reports `authentication.configured`; `run`, `get`, `cancel` and `resume` return `unauthorized` until the token is configured on the host and supplied by the client.
+It finds the running app at the first tool call, reconnects after the app restarts, and forwards every call to the app. `--project` is optional. It selects one app by project name, Cargo package, app name, app id or directory. In an `env` block, `TAURI_CONNECTOR_HOST` and `TAURI_CONNECTOR_PORT` set a fixed address and `TAURI_CONNECTOR_WORKFLOW_TOKEN` carries the workflow token.
 
-Generate a token for the development session without printing it, then start the app and every client from the same environment:
+**Fewer tools.** Some clients load every tool description at the start of a session. They can ask for the most used tools only: `http://127.0.0.1:9556/mcp?tools=core`, or `"env": { "TAURI_CONNECTOR_MCP_TOOLS": "core" }` for the standalone server. The list then has the tools for reading and changing the page, screenshots, windows, console logs, `debug_snapshot`, `debug_mark`, `ipc_execute_command`, `resources` and `list_devices`, in the standalone server also `driver_session`. The other tools still work when they are called by name.
+
+## Step 6b: Turn on workflows (optional)
+
+`workflow_run` and `tauri-connector workflow` execute a known sequence of steps inside the app. They need a token that the app and the client share. It must have at least 32 bytes; a shorter one is ignored with a warning on stderr.
 
 ```bash
 export TAURI_CONNECTOR_WORKFLOW_TOKEN="$(openssl rand -hex 32)"
-bun run tauri:dev                        # init() / ConnectorBuilder::new() read the variable
+bun run tauri:dev                        # the plugin reads the variable at startup
 tauri-connector workflow capabilities    # expect "authentication": { "configured": true }
 ```
 
-Alternatively pass a secret from the host's own configuration in code (never a literal in source), inside the same cfg gate as the plugin registration:
+- The CLI and `tauri-connector-mcp` read the same variable. With the embedded MCP server, pass `authToken` as a tool argument next to `spec`.
+- Or set it in code, from the app's own configuration: `ConnectorBuilder::new().workflow_token(token)`.
+- Without a token only `workflow_run`, `_get`, `_cancel` and `_resume` are locked. Once a token is set, `app_identity`, `runtime_health`, the element picker, IPC capture and screenshots with inspection options need it too, and `status` shows the app as `unauthorized` to a client that does not send it.
+- Keep the token out of specs, inputs, checked-in files, logs and prompts.
 
-```rust
-builder = builder.plugin(
-    ConnectorBuilder::new()
-        .workflow_token(token)   // >= 32 bytes
-        .build()
-);
+Run history is stored in private files in the app's data directory. This is not available on Windows, where workflows fail with `persistence_unavailable`.
+
+## Step 7: Run and check
+
+```bash
+bun run tauri:dev
 ```
 
-Client side: the CLI and the standalone `tauri-connector-mcp` read `TAURI_CONNECTOR_WORKFLOW_TOKEN` from their environment (for the standalone server, add it to the `env` block of its `.mcp.json` entry); embedded MCP callers pass `authToken` as a tool argument next to `spec`. Keep the token out of the workflow `spec`, `inputs`, checked-in config, logs and prompts.
-
-Run history is journaled to private files under the app's data directory. Windows currently fails closed with `persistence_unavailable` because private-file ACLs are not implemented; native macOS is validated, native Windows/Linux WebView validation is still outstanding.
-
-## Step 7: Verify
-
-Run the app:
-
-- Feature-gated: `bun run tauri:dev` (which expands to `tauri dev --features dev-connector`).
-- Legacy: `bun run tauri dev` (or `cargo tauri dev`).
-
-Look for these log lines:
+Look for these lines:
 
 ```
 [connector][bridge] Internal bridge on port 9300
-[connector][mcp] MCP ready for 'App Name' -- url: http://127.0.0.1:9556/mcp (/sse legacy)
-[connector] Plugin ready for 'App Name' (com.app.id) -- WS on 127.0.0.1:9555
-[connector] PID file: /path/to/src-tauri/target/.connector.json
+[connector][mcp] MCP ready for 'App Name' — url: http://127.0.0.1:9556/mcp (/sse legacy)
+[connector] Plugin ready for 'App Name' (com.app.id) — WS on 127.0.0.1:9555
 ```
 
-The PID file enables the Rust CLI, standalone MCP server, and bun scripts to auto-discover ports without configuration. Run `tauri-connector status --json` to inspect the selected endpoint and stale candidates.
-
-For a one-shot health check of the entire setup, run `tauri-connector doctor` in the project root. It auto-detects the active pattern and emits pattern-specific rows. Under the feature-gated pattern, expect:
-
-```
-✓ Cargo dependency: tauri-plugin-connector = "0.17.12" (optional, feature-gated)
-✓ Plugin registered in src-tauri/src/lib.rs (cfg(feature = "dev-connector"))
-✓ Permission "connector:default" in src-tauri/capabilities-dev/dev-connector.json
-✓ [features] dev-connector = ["dep:tauri-plugin-connector"]
-✓ Capability loaded at runtime via app.add_capability(include_str!("../capabilities-dev/..."))
-```
-
-The JSON form (`tauri-connector doctor --json`) exposes a top-level `setup_pattern` field with one of `"feature-gated" | "legacy" | "mixed" | "none"` so CI can branch on the active pattern. Use `--json` for CI, `--no-runtime` to skip the live probes.
-
-Doctor also warns if an installed local `tauri-connector` skill doc differs from the CLI-bundled copy. Refresh docs with `tauri-connector skills get tauri-connector > ~/.codex/skills/tauri-connector/SKILL.md` or inspect embedded references with `tauri-connector skills list|get|path`.
-
-## Step 8: Auto-detect hook (optional)
-
-Install a Claude Code hook that automatically detects when your Tauri app is running and signals available connector tools on every prompt:
+Then check the whole setup from another terminal, in the project root:
 
 ```bash
-tauri-connector hook install
+tauri-connector status     # the app, its project, PID and ports
+tauri-connector doctor     # every step above, with a Fix: line for each problem
 ```
 
-This writes a lightweight `UserPromptSubmit` hook to `.claude/settings.local.json`. It checks for the `.connector.json` PID file and outputs available tools — zero noise when the app isn't running.
+`doctor --no-runtime` skips the checks that need the running app, `doctor --json` is for scripts. The CLI, the standalone MCP server and the Bun scripts find the app through a `.connector.json` file that the plugin writes into the `target/` directory of the build, or into the app's data directory for an installed app.
 
-To remove:
+## Step 8: Announce the app to Claude Code (optional)
 
 ```bash
-tauri-connector hook remove
+tauri-connector hook install     # tauri-connector hook remove undoes it
 ```
 
-## Custom Configuration
+This adds a `UserPromptSubmit` hook to `.claude/settings.local.json`, unless the repository's `.claude/settings.json` already runs it. While the app runs, each prompt mentions its ports and the connector tools. When the app is not running it prints nothing.
 
-For a different bind address, custom ports, disabling the embedded MCP, or a code-supplied workflow token, substitute the cfg gate matching your active pattern:
+## Ports
+
+| Server | Default range | Exact port | Range |
+|---|---|---|---|
+| WebSocket (CLI, standalone MCP, scripts) | 9555-9655 | `TAURI_CONNECTOR_PORT`, `.port(..)` | `TAURI_CONNECTOR_PORT_RANGE`, `.port_range(..)` |
+| MCP over HTTP (`/mcp`; `/sse` for old clients) | 9556-9656 | `TAURI_CONNECTOR_MCP_PORT`, `.mcp_port(..)` | `TAURI_CONNECTOR_MCP_PORT_RANGE`, `.mcp_port_range(..)` |
+| Internal bridge between page and plugin | 9300-9400 | `TAURI_CONNECTOR_BRIDGE_PORT`, `.bridge_port(..)` | `TAURI_CONNECTOR_BRIDGE_PORT_RANGE` |
+
+The variables belong in the app's environment, the methods to `ConnectorBuilder`. For each server the first of these wins: exact port in code, exact port in the environment, range in the environment, range in code, default.
+
+- **Exact ports never move.** If the port is busy, the connector does not start. The app keeps running, the log says why, and `status` shows the app as `failed` with the reason. An invalid value also keeps the connector off.
+- **Ranges** (`START-END`) take the first free port. An invalid range is logged and ignored.
+- **Remembered ports.** Within a range an app first tries the WebSocket and MCP ports it had last time, so several apps on the default ranges keep their ports whichever starts first. They are stored in `<app data>/<identifier>/.tauri-connector/ports.json`. `TAURI_CONNECTOR_REMEMBER_PORTS=0` turns this off. For a port that must never change, use an exact port.
+- `.connector.json` always records the ports in use. On the client side `TAURI_CONNECTOR_PORT` is the default of `--port`, and `TAURI_CONNECTOR_PORT_RANGE` is the range that discovery scans, so the app and its clients can share one environment.
+
+## Other options
+
+Use `ConnectorBuilder` instead of `init()`:
 
 ```rust
-use tauri_plugin_connector::ConnectorBuilder;
-
-#[cfg(feature = "dev-connector")]   // or `cfg(debug_assertions)` for legacy
-{
-    builder = builder.plugin(
-        ConnectorBuilder::new()
-            .bind_address("127.0.0.1")   // default (localhost only); "0.0.0.0" exposes the connector to the network
-            .port_range(9600, 9700)      // WS port range, inclusive (default: 9555-9655)
-            .mcp_port_range(9700, 9800)  // MCP port range, inclusive (default: 9556-9656)
-            .disable_mcp()               // skip the embedded MCP HTTP server (default: enabled)
-            .workflow_token(token)       // enable workflow_* tools; >= 32 bytes, see Step 6b
-            .build()
-    );
-}
-
-**Exact ports (0.17.7).** `TAURI_CONNECTOR_PORT` (WS), `TAURI_CONNECTOR_MCP_PORT` (MCP) and `TAURI_CONNECTOR_BRIDGE_PORT` (internal bridge) in the app's environment, or `ConnectorBuilder::port(..)` / `.mcp_port(..)` / `.bridge_port(..)`, bind exactly that port. A busy exact port is not skipped: the connector logs `port N set by TAURI_CONNECTOR_PORT is unavailable (...); an exact port never falls back to a range` and does not start (the app itself keeps running). An invalid exact value also keeps the connector off. Since 0.17.8 a connector that does not start writes its PID file with `startup_error` (replacing a stale file from an earlier run, never a file another running connector owns), so `status` lists the app as `failed` with the reason and commands report `its connector did not start (...)` instead of attaching to whichever app holds the port. (0.17.6 read these two variables as a start port, START..=START+100.)
-
-**Ranges.** `TAURI_CONNECTOR_PORT_RANGE=9700-9800` (WS), `TAURI_CONNECTOR_MCP_PORT_RANGE=9701-9801` (MCP) and `TAURI_CONNECTOR_BRIDGE_PORT_RANGE=9400-9500` (bridge) take the first free port; an invalid range is logged and ignored.
-
-**Remembered ports (0.17.8).** Within a range (default or configured), each app first tries the WebSocket and MCP ports it bound last time, stored per app identifier in `<app data>/<identifier>/.tauri-connector/ports.json`, and only then scans from the range start. A single app therefore keeps 9555/9556, and two apps on the default ranges keep their own ports after their first run together, whichever starts first (before 0.17.8 they swapped 9555/9556 and 9557/9558 depending on start order, breaking a `.mcp.json` pinned to one of them). If the remembered port is busy the scan takes the next free one and that becomes the remembered port. Exact ports always win and are never remembered; `TAURI_CONNECTOR_REMEMBER_PORTS=0` turns this off. For a port that must never move, use an exact port.
-
-Precedence per listener: builder exact > env exact > env range > builder `port_range` / `mcp_port_range` > default. `.connector.json` always records the ports actually bound. On the client side the same `TAURI_CONNECTOR_PORT` is the CLI's / standalone MCP server's target port (the `--port` default), and `TAURI_CONNECTOR_PORT_RANGE` its discovery scan range, so one env block serves both the app and its clients.
+#[cfg(feature = "dev-connector")]
+let builder = builder.plugin(
+    tauri_plugin_connector::ConnectorBuilder::new()
+        .project_name("my-app")      // shown by `status`, matched by `--project` (default: productName)
+        .port_range(9600, 9700)      // WebSocket ports
+        .mcp_port_range(9700, 9800)  // MCP ports
+        .build(),
+);
 ```
+
+`.disable_mcp()` turns the embedded MCP server off. `.bind_address("0.0.0.0")` opens the connector to the network; the default is `127.0.0.1`.
+
+**Faster screenshots in dev builds.** Decoding and encoding images is slow without optimisation. This compiles all dependencies, not your own code, with optimisation. The next full build takes longer:
+
+```toml
+# Cargo.toml of the workspace root
+[profile.dev.package."*"]
+opt-level = 2
+```
+
+## Without a Cargo feature
+
+The older pattern compiles the plugin into debug builds of the app. It needs no dev script, but `tauri build` still compiles the plugin and its dependencies. Differences from the steps above:
+
+- Step 1: a plain dependency, `tauri-plugin-connector = "0.18.0"`, and no feature.
+- Step 2: `#[cfg(debug_assertions)]` instead of `#[cfg(feature = "dev-connector")]`, and no `add_capability` call.
+- Step 3: `"connector:default"` in the `permissions` of `src-tauri/capabilities/default.json`.
+- Step 4: not needed. Start the app with `tauri dev`.
+
+`doctor` accepts both patterns and suggests moving to the feature. `doctor --json` reports the pattern as `setup_pattern`: `feature-gated`, `legacy`, `none` (the plugin is not registered) or `mixed` (everything else, for example when `doctor` cannot tell whether release builds register the plugin).

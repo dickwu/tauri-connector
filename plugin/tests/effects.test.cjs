@@ -59,6 +59,13 @@ test('application sockets count, the bridge socket does not', () => {
   assert.equal(changedBy(s, () => s.app.send('write')), true);
 });
 
+test('what an app stored on a function is still there once it is observed', () => {
+  const methods = root => [root.fetch, root.XMLHttpRequest.prototype.send, root.navigator.sendBeacon, root.ipc.postMessage];
+  const s = page({ prepare(root) { for (const method of methods(root)) method.patchedBy = 'app'; } });
+  assert.deepEqual(methods(s.root).map(method => method.patchedBy), ['app', 'app', 'app', 'app']);
+  assert.equal(changedBy(s, () => s.root.navigator.sendBeacon('/log', 'x')), true);
+});
+
 test('an unobservable channel never reports no effect', () => {
   const s = page({
     prepare(root) {

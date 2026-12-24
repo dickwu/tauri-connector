@@ -8,6 +8,7 @@ const COMMANDS: &[&str] = &[
     "capture_self_test",
     "push_event",
     "push_runtime",
+    "page_ready",
 ];
 
 fn main() {

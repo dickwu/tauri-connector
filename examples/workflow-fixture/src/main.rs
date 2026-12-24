@@ -217,6 +217,24 @@ async fn fixture_pending(store: tauri::State<'_, FixtureStore>) -> Result<(), St
     std::future::pending().await
 }
 
+/// Emits a backend event, which `ipc_listen` records.
+#[tauri::command]
+fn fixture_emit(app: tauri::AppHandle, label: String) -> Result<(), String> {
+    use tauri::Emitter;
+    app.emit("fixture-event", serde_json::json!({"label": label}))
+        .map_err(|e| e.to_string())
+}
+
+/// Answers after a delay, as most real commands do. Empty text is an error.
+#[tauri::command]
+async fn fixture_echo_later(text: String, delay_ms: u64) -> Result<serde_json::Value, String> {
+    tokio::time::sleep(std::time::Duration::from_millis(delay_ms.min(5_000))).await;
+    if text.is_empty() {
+        return Err("text must not be empty".into());
+    }
+    Ok(serde_json::json!({"echo": text}))
+}
+
 #[tauri::command]
 fn fixture_window(window: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
     window.set_focus().map_err(|e| e.to_string())?;
@@ -241,6 +259,10 @@ fn main() {
         .manage(FixtureBootEvidence(
             std::env::var_os("CONNECTOR_FIXTURE_BOOT_EVIDENCE").map(PathBuf::from),
         ))
+        // Keeps every request waiting for ever, as a server that hangs does.
+        .register_asynchronous_uri_scheme_protocol("unanswered", |_context, _request, responder| {
+            std::mem::forget(responder);
+        })
         .invoke_handler(tauri::generate_handler![
             fixture_create_task,
             fixture_state,
@@ -251,6 +273,8 @@ fn main() {
             fixture_fail_after_write,
             fixture_binary_result,
             fixture_pending,
+            fixture_emit,
+            fixture_echo_later,
             fixture_window,
             fixture_frontend_ready,
             fixture_wait_for_stall,
@@ -258,12 +282,6 @@ fn main() {
         ]);
     #[cfg(feature = "dev-connector")]
     let builder = {
-        let token = std::env::var("TAURI_CONNECTOR_WORKFLOW_TOKEN")
-            .expect("set an isolated workflow token (at least 32 bytes)");
-        assert!(
-            token.len() >= 32,
-            "fixture workflow token must be at least 32 bytes"
-        );
         // CONNECTOR_FIXTURE_PORT moves the fixture into the default discovery
         // scan range (9555-9655) for port-scan checks; MCP uses port + 1.
         let port = std::env::var("CONNECTOR_FIXTURE_PORT")
@@ -272,8 +290,7 @@ fn main() {
             .unwrap_or(19555);
         let mut connector = tauri_plugin_connector::ConnectorBuilder::new()
             .port_range(port, port)
-            .mcp_port_range(port + 1, port + 1)
-            .workflow_token(token);
+            .mcp_port_range(port + 1, port + 1);
         // CONNECTOR_FIXTURE_PROJECT names the project, so two fixtures can
         // stand in for two different apps in project-selection checks.
         if let Ok(project) = std::env::var("CONNECTOR_FIXTURE_PROJECT") {
@@ -294,6 +311,9 @@ fn main() {
     if std::env::var("CONNECTOR_FIXTURE_BACKGROUND").as_deref() == Ok("1") {
         for window in &mut context.config_mut().app.windows {
             window.focus = false;
+            // macOS suspends a page within a second once other windows cover it.
+            window.always_on_top = true;
+            window.title = "Connector test, closes by itself".into();
         }
     }
     // CONNECTOR_FIXTURE_CSP=strict: a production-like CSP with no

@@ -148,8 +148,11 @@ async fn unsupported_private_journal_capability_is_explicit_and_authentication_r
 async fn inspection_authority_and_memory_leases_remain_independent_without_releasing_quarantine() {
     let fixture = Fixture::new();
     let manager = &fixture.state.workflow;
-    let failure = manager.recover_before_write().await.unwrap_err();
+    let Err(failure) = manager.store().await else {
+        panic!("A journal opened without private files");
+    };
     assert_eq!(failure["code"], "persistence_unavailable");
+    assert_eq!(failure["retryableBeforeDispatch"], false);
     let generation = manager
         .inspection_authorize(&json!({"authToken":PRINCIPAL}))
         .unwrap();
@@ -167,23 +170,15 @@ async fn inspection_authority_and_memory_leases_remain_independent_without_relea
             .try_acquire(screenshot_scope.clone())
             .is_err()
     );
+    picker_lease.quarantine_request("outcome_unknown", Some("lost"));
     drop(picker_lease);
-    drop(
-        manager
-            .resources
-            .try_acquire(screenshot_scope.clone())
-            .unwrap(),
-    );
-    manager
-        .resources
-        .restore_quarantine(vec!["ui/window/main".into()]);
-    for scope in [picker_scope, screenshot_scope] {
-        let Err(failure) = manager.resources.try_acquire(scope) else {
-            panic!("Inspection must not cross retained workflow quarantine");
-        };
-        assert_eq!(failure["code"], "resource_busy");
-        assert_eq!(failure["quarantined"], true);
-    }
+    // A screenshot only reads, so it stays available to inspect the app.
+    assert!(manager.resources.try_acquire(screenshot_scope).is_ok());
+    let Err(failure) = manager.resources.try_acquire(picker_scope) else {
+        panic!("A picker must not cross a retained workflow quarantine");
+    };
+    assert_eq!(failure["code"], "resource_busy");
+    assert_eq!(failure["quarantined"], true);
     assert!(manager.resources.try_acquire(Vec::new()).is_ok());
     assert_eq!(manager.resources.quarantined(), 1);
     assert!(manager.inspection_authorized(generation));

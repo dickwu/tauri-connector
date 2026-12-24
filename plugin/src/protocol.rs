@@ -1,3 +1,4 @@
+use connector_client::outcome::{EffectStatus, ExecutionOutcome, ExecutionStatus, WorkflowError};
 use serde::{Deserialize, Serialize};
 
 /// Incoming request from MCP server via external WebSocket.
@@ -77,6 +78,9 @@ pub enum Command {
         overwrite: Option<bool>,
         #[serde(default)]
         selector: Option<String>,
+        /// Largest encoded image to return; the image is scaled down to fit.
+        #[serde(default, alias = "maxBytes", skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u64>,
         #[serde(default)]
         annotate: Option<bool>,
     },
@@ -103,10 +107,34 @@ pub enum Command {
         follow_portals: Option<bool>,
         #[serde(default)]
         shadow_dom: Option<bool>,
+        /// Return the ref table too. Absent means yes: older CLIs cache it.
+        #[serde(
+            default,
+            alias = "includeRefs",
+            skip_serializing_if = "Option::is_none"
+        )]
+        include_refs: Option<bool>,
+        /// How long the page may spend walking the DOM.
+        #[serde(
+            default,
+            alias = "timeBudgetMs",
+            skip_serializing_if = "Option::is_none"
+        )]
+        time_budget_ms: Option<u64>,
         #[serde(default = "default_window")]
         window_id: String,
     },
     GetCachedDom {
+        /// Longest text or HTML field to return.
+        #[serde(default, alias = "maxChars", skip_serializing_if = "Option::is_none")]
+        max_chars: Option<usize>,
+        /// Return the raw page HTML as well.
+        #[serde(
+            default,
+            alias = "includeHtml",
+            skip_serializing_if = "Option::is_none"
+        )]
+        include_html: Option<bool>,
         #[serde(default = "default_window")]
         window_id: String,
     },
@@ -118,6 +146,9 @@ pub enum Command {
         strategy: String,
         #[serde(default)]
         target: Option<String>,
+        /// Most matches to return.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
         #[serde(default = "default_window")]
         window_id: String,
     },
@@ -154,6 +185,9 @@ pub enum Command {
         direction: Option<String>,
         #[serde(default)]
         distance: Option<f64>,
+        /// Option value or label for `select`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
         #[serde(default, alias = "targetSelector")]
         target_selector: Option<String>,
         #[serde(default, alias = "targetX")]
@@ -247,8 +281,10 @@ pub enum Command {
     WindowResize {
         #[serde(default = "default_window")]
         window_id: String,
-        width: u32,
-        height: u32,
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
     },
     /// Natively unminimize, show and focus a window (no webview round trip),
     /// so a hidden page starts rendering frames again.
@@ -264,6 +300,11 @@ pub enum Command {
         command: String,
         #[serde(default)]
         args: Option<serde_json::Value>,
+        #[serde(default = "default_window", alias = "windowId")]
+        window_id: String,
+        /// How long to wait for the command; defaults to 15 s.
+        #[serde(default, alias = "timeoutMs", skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
     },
     IpcMonitor {
         action: String,
@@ -279,6 +320,9 @@ pub enum Command {
         limit: usize,
         #[serde(default)]
         since: Option<u64>,
+        /// Only entries after this `debug_mark`.
+        #[serde(default, alias = "sinceMark", skip_serializing_if = "Option::is_none")]
+        since_mark: Option<String>,
     },
     IpcEmitEvent {
         event_name: String,
@@ -296,6 +340,9 @@ pub enum Command {
         level: Option<String>,
         #[serde(default)]
         pattern: Option<String>,
+        /// Only entries after this `debug_mark`.
+        #[serde(default, alias = "sinceMark", skip_serializing_if = "Option::is_none")]
+        since_mark: Option<String>,
         #[serde(default = "default_window")]
         window_id: String,
     },
@@ -315,6 +362,12 @@ pub enum Command {
         since: Option<u64>,
         #[serde(default)]
         window_id: Option<String>,
+        /// Only entries after this `debug_mark`.
+        #[serde(default, alias = "sinceMark", skip_serializing_if = "Option::is_none")]
+        since_mark: Option<String>,
+        /// Read the previous run's log.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<bool>,
     },
 
     // --- Event Capture ---
@@ -322,6 +375,9 @@ pub enum Command {
         action: String,
         #[serde(default)]
         events: Option<Vec<String>>,
+        /// Only events for this window; absent means the whole app.
+        #[serde(default, alias = "windowId", skip_serializing_if = "Option::is_none")]
+        window_id: Option<String>,
     },
     EventGetCaptured {
         #[serde(default)]
@@ -332,6 +388,9 @@ pub enum Command {
         limit: usize,
         #[serde(default)]
         since: Option<u64>,
+        /// Only entries after this `debug_mark`.
+        #[serde(default, alias = "sinceMark", skip_serializing_if = "Option::is_none")]
+        since_mark: Option<String>,
     },
 
     // --- Runtime Capture ---
@@ -363,7 +422,9 @@ pub enum Command {
         artifact: String,
     },
     ArtifactCompare {
+        #[serde(alias = "baselineId")]
         before: String,
+        #[serde(alias = "currentId")]
         after: String,
         #[serde(default = "default_threshold")]
         threshold: f64,
@@ -443,6 +504,9 @@ pub enum Command {
         context: usize,
         #[serde(default = "default_snapshot_mode")]
         mode: String,
+        /// Take a new snapshot instead of searching the cached one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fresh: Option<bool>,
         #[serde(default = "default_window")]
         window_id: String,
     },
@@ -501,7 +565,7 @@ pub struct Response {
     #[serde(flatten)]
     pub payload: ResponsePayload,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub outcome: Option<connector_client::outcome::ExecutionOutcome>,
+    pub outcome: Option<ExecutionOutcome>,
 }
 
 #[derive(Debug, Serialize)]
@@ -512,62 +576,66 @@ pub enum ResponsePayload {
 }
 
 impl Response {
+    /// A request refused before dispatch, from a JSON error report. Details the
+    /// report adds (`holders`, `quarantines`, `waitedMs`) go to `outcome.data`.
     pub fn rejected(id: String, error: &serde_json::Value) -> Self {
-        let mut error_details = connector_client::outcome::WorkflowError::new(
-            error
-                .get("code")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("execution_failed"),
-            error
-                .get("stage")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("preparing"),
-            error
-                .get("message")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("Operation was rejected before dispatch"),
+        let mut outcome = ExecutionOutcome::not_dispatched(
+            reported_error(error, "preparing").unwrap_or_else(|| {
+                WorkflowError::new(
+                    "execution_failed",
+                    "preparing",
+                    "Operation was rejected before dispatch",
+                )
+            }),
         );
-        error_details.retryable_before_dispatch = error
-            .get("retryableBeforeDispatch")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-        Self::outcome_error(
-            id,
-            connector_client::outcome::ExecutionOutcome::not_dispatched(error_details),
-        )
+        outcome.data = error.clone();
+        if let Some(details) = outcome.data.as_object_mut() {
+            for field in ["code", "stage", "message", "retryableBeforeDispatch"] {
+                details.remove(field);
+            }
+            if details.is_empty() {
+                outcome.data = serde_json::Value::Null;
+            }
+        }
+        Self::outcome_error(id, outcome)
     }
 
+    /// Only an outcome that is still unknown isolates its resources. A definite
+    /// failure releases them, even one that may have written something.
     pub fn requires_quarantine(&self) -> bool {
-        use connector_client::outcome::{EffectStatus, ExecutionStatus};
         self.outcome.as_ref().is_some_and(|outcome| {
-            (outcome.execution == ExecutionStatus::OutcomeUnknown
-                && outcome.effect != EffectStatus::None)
-                || (outcome.execution == ExecutionStatus::Failed
-                    && outcome.effect == EffectStatus::Possible)
+            outcome.execution == ExecutionStatus::OutcomeUnknown
+                && outcome.effect != EffectStatus::None
         })
     }
 
     pub fn not_dispatched(id: String, code: &str, message: impl Into<String>) -> Self {
-        let outcome = connector_client::outcome::ExecutionOutcome::not_dispatched(
-            connector_client::outcome::WorkflowError::new(code, "preparing", message),
-        );
+        let outcome =
+            ExecutionOutcome::not_dispatched(WorkflowError::new(code, "preparing", message));
         Self::outcome_error(id, outcome)
     }
 
     /// Keep typed execution facts intact; classify only registered legacy tool contracts.
-    pub fn into_outcome(self, tool: &str) -> connector_client::outcome::ExecutionOutcome {
-        use connector_client::outcome::{WorkflowError, legacy_outcome};
-        if let Some(outcome) = self.outcome {
-            return outcome;
-        }
-        match self.payload {
-            ResponsePayload::Success { result } => legacy_outcome(tool, result),
-            // A legacy handler error carries no dispatch acknowledgement. It cannot
-            // justify releasing a possibly active write's lease or replaying it.
-            ResponsePayload::Error { error } => connector_client::outcome::legacy_error_outcome(
-                tool,
-                WorkflowError::new("outcome_unknown", "dispatching", error),
-            ),
+    pub fn into_outcome(self, tool: &str) -> ExecutionOutcome {
+        use connector_client::outcome::{legacy_error_outcome, legacy_outcome};
+        match (self.outcome, self.payload) {
+            (Some(mut outcome), ResponsePayload::Success { result }) => {
+                outcome.data = result;
+                outcome
+            }
+            (Some(outcome), ResponsePayload::Error { .. }) => outcome,
+            (None, ResponsePayload::Success { result }) => legacy_outcome(tool, result),
+            (None, ResponsePayload::Error { error }) => {
+                let reported = serde_json::from_str(&error)
+                    .ok()
+                    .and_then(|report| reported_error(&report, "executing"));
+                legacy_error_outcome(
+                    tool,
+                    reported.unwrap_or_else(|| {
+                        WorkflowError::new("execution_failed", "executing", error)
+                    }),
+                )
+            }
         }
     }
 
@@ -579,6 +647,8 @@ impl Response {
         }
     }
 
+    /// A definite failure without effect. `error` may be a JSON report with
+    /// its own `code`, `stage` and `message`.
     pub fn error(id: String, error: impl Into<String>) -> Self {
         Self {
             id,
@@ -589,7 +659,7 @@ impl Response {
         }
     }
 
-    pub fn outcome_error(id: String, outcome: connector_client::outcome::ExecutionOutcome) -> Self {
+    pub fn outcome_error(id: String, outcome: ExecutionOutcome) -> Self {
         let error = outcome
             .error
             .as_ref()
@@ -602,18 +672,36 @@ impl Response {
         }
     }
 
-    pub fn with_outcome(id: String, outcome: connector_client::outcome::ExecutionOutcome) -> Self {
+    /// On success the data moves into `result`: sending it in `outcome` too
+    /// doubled every reply.
+    pub fn with_outcome(id: String, mut outcome: ExecutionOutcome) -> Self {
         if !outcome.is_success(false) {
             return Self::outcome_error(id, outcome);
         }
         Self {
             id,
             payload: ResponsePayload::Success {
-                result: outcome.data.clone(),
+                result: outcome.data.take(),
             },
             outcome: Some(outcome),
         }
     }
+}
+
+/// The error in a JSON report such as `{"code", "stage", "message"}`.
+fn reported_error(report: &serde_json::Value, stage: &str) -> Option<WorkflowError> {
+    let text = |field: &str| report.get(field).and_then(serde_json::Value::as_str);
+    let code = text("code")?;
+    let mut error = WorkflowError::new(
+        code,
+        text("stage").unwrap_or(stage),
+        text("message").unwrap_or(code),
+    );
+    error.retryable_before_dispatch = report
+        .get("retryableBeforeDispatch")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    Some(error)
 }
 
 /// Internal bridge message: plugin → webview JS.
@@ -632,17 +720,17 @@ pub struct BridgeResult {
     #[serde(default)]
     pub error: Option<String>,
     /// Page-side effect observation for a rejected script. Only `"none"` is
-    /// trusted to release the lease; anything else keeps the effect possible.
+    /// trusted; anything else keeps the effect possible.
     #[serde(default)]
     pub effect: Option<String>,
 }
 
 impl BridgeResult {
-    pub fn reported_effect(&self) -> connector_client::outcome::EffectStatus {
+    pub fn reported_effect(&self) -> EffectStatus {
         if self.effect.as_deref() == Some("none") {
-            connector_client::outcome::EffectStatus::None
+            EffectStatus::None
         } else {
-            connector_client::outcome::EffectStatus::Possible
+            EffectStatus::Possible
         }
     }
 }
@@ -687,7 +775,6 @@ pub struct WindowEntry {
 #[cfg(test)]
 mod workflow_protocol_tests {
     use super::*;
-    use connector_client::outcome::{EffectStatus, ExecutionOutcome, WorkflowError};
     use serde_json::json;
 
     #[test]
@@ -737,35 +824,102 @@ mod workflow_protocol_tests {
     }
 
     #[test]
-    fn rejected_requests_preserve_machine_code_and_quarantine_tracks_possible_effects() {
+    fn success_carries_its_data_once() {
+        let data = json!({"tag":"button","rows":[1, 2]});
+        let mut outcome = ExecutionOutcome::completed(data.clone(), EffectStatus::Possible);
+        outcome.dispatch = json!({"requestId":"r1"});
+        let response = Response::with_outcome("request-1".into(), outcome);
+        let wire = serde_json::to_value(&response).unwrap();
+        assert_eq!(wire["result"], data);
+        assert!(wire["outcome"].get("data").is_none(), "{wire}");
+        assert_eq!(wire["outcome"]["dispatch"]["requestId"], "r1");
+        let outcome = response.into_outcome("webview_interact");
+        assert_eq!(outcome.data, data, "a batch or verify step still reads it");
+        assert_eq!(outcome.dispatch["requestId"], "r1");
+    }
+
+    #[test]
+    fn untyped_errors_are_definite_and_json_reports_keep_their_code() {
+        let outcome = Response::error("e".into(), "Invalid regex").into_outcome("webview_interact");
+        assert_eq!(outcome.execution, ExecutionStatus::Failed);
+        assert_eq!(outcome.effect, EffectStatus::None);
+        let error = outcome.error.unwrap();
+        assert_eq!(
+            (error.code.as_str(), error.message.as_str()),
+            ("execution_failed", "Invalid regex")
+        );
+
+        let report = json!({"code":"capture_failed","stage":"screenshot","message":"no frame"});
+        let outcome = Response::error("e".into(), report.to_string()).into_outcome("ipc_capture");
+        assert_eq!(outcome.execution, ExecutionStatus::Failed);
+        let error = outcome.error.unwrap();
+        assert_eq!(
+            (
+                error.code.as_str(),
+                error.stage.as_str(),
+                error.message.as_str()
+            ),
+            ("capture_failed", "screenshot", "no frame")
+        );
+
+        let bare = json!({"code":"picker_not_found"});
+        let outcome = Response::error("e".into(), bare.to_string()).into_outcome("ipc_capture");
+        assert_eq!(outcome.error.unwrap().message, "picker_not_found");
+    }
+
+    #[test]
+    fn rejected_requests_keep_code_and_busy_details() {
+        let quarantine = json!({"requestId":"req-1","reason":"outcome_unknown"});
+        let holder = json!({"holder":"webview_interact","resources":["ui/window/main"]});
         let rejected = Response::rejected(
+            "test".into(),
+            &json!({"code":"resource_busy","stage":"acquiring","message":"held",
+                "quarantined":true,"quarantines":[quarantine],"holders":[holder],
+                "waitedMs":15000,"retryableBeforeDispatch":true}),
+        );
+        assert!(!rejected.requires_quarantine());
+        let wire = serde_json::to_value(&rejected).unwrap();
+        assert_eq!(wire["error"], "held");
+        let outcome = &wire["outcome"];
+        assert_eq!(outcome["execution"], "not_dispatched");
+        assert_eq!(outcome["error"]["code"], "resource_busy");
+        assert_eq!(outcome["error"]["stage"], "acquiring");
+        assert_eq!(outcome["error"]["retryableBeforeDispatch"], true);
+        assert_eq!(
+            outcome["data"],
+            json!({"quarantined":true,"quarantines":[quarantine],"holders":[holder],
+                "waitedMs":15000})
+        );
+        let plain = Response::rejected(
             "test".into(),
             &json!({"code":"persistence_unavailable","stage":"acquiring","message":"Storage unavailable"}),
         );
-        assert_eq!(
-            rejected
-                .outcome
-                .as_ref()
-                .unwrap()
-                .error
-                .as_ref()
-                .unwrap()
-                .code,
-            "persistence_unavailable"
-        );
-        assert!(!rejected.requires_quarantine());
-        let failed = ExecutionOutcome::failed(
-            WorkflowError::new("execution_failed", "dispatching", "partial effect"),
-            EffectStatus::Possible,
-        );
-        assert!(Response::outcome_error("test".into(), failed).requires_quarantine());
-        let mut read = ExecutionOutcome::unknown(WorkflowError::new(
-            "outcome_unknown",
-            "observing",
-            "lost read",
-        ));
-        read.effect = EffectStatus::None;
-        assert!(!Response::outcome_error("test".into(), read).requires_quarantine());
+        assert!(plain.outcome.unwrap().data.is_null());
+    }
+
+    #[test]
+    fn only_an_unknown_outcome_with_a_possible_effect_quarantines() {
+        let error = || WorkflowError::new("execution_failed", "executing", "partial effect");
+        let mut lost_read = ExecutionOutcome::unknown(error());
+        lost_read.effect = EffectStatus::None;
+        for (outcome, quarantines) in [
+            (ExecutionOutcome::unknown(error()), true),
+            (lost_read, false),
+            (
+                ExecutionOutcome::failed(error(), EffectStatus::Possible),
+                false,
+            ),
+            (
+                ExecutionOutcome::failed(error(), EffectStatus::Confirmed),
+                false,
+            ),
+            (ExecutionOutcome::failed(error(), EffectStatus::None), false),
+            (ExecutionOutcome::not_dispatched(error()), false),
+        ] {
+            let label = format!("{:?}/{:?}", outcome.execution, outcome.effect);
+            let response = Response::with_outcome("test".into(), outcome);
+            assert_eq!(response.requires_quarantine(), quarantines, "{label}");
+        }
     }
 
     #[test]

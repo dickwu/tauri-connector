@@ -35,6 +35,7 @@ pub(super) fn project(mut report: Value, budget: usize) -> Value {
         object["coverage"]["omittedFields"] = json!([
             "/evidence",
             "/events",
+            "/warnings",
             "/steps/*/outcome/data",
             "/blockedOutcome/data",
             "/blockedOutcome/error/message"
@@ -80,6 +81,7 @@ pub(super) fn project(mut report: Value, budget: usize) -> Value {
         "mayHaveEffects",
         "resourceIsolation",
         "allowedNextActions",
+        "persistenceWarning",
     ] {
         if let Some(value) = report.get(key) {
             insert_if_fits(&mut compact, key, value, budget);
@@ -203,6 +205,7 @@ mod tests {
             "status":"paused","reason":"outcome_unknown","originalTestVerdict":"inconclusive",
             "goalStatus":"not_requested","recoveryOccurred":false,"mayHaveEffects":true,
             "allowedNextActions":["get","reconcile","cancel"],"resourceIsolation":"quarantined",
+            "persistenceWarning":"Only memory has the present state of this run, so a restart loses it",
             "blockedOutcome":{"execution":"outcome_unknown","verification":"inconclusive","effect":"possible","dispatch":{"requestId":"request-opaque-1"}},
             "evidenceRefs":["artifact-opaque-1"],"coverage":{"truncated":false,"businessPersistence":"unobserved","correlation":"state_only"}
         })
@@ -220,6 +223,10 @@ mod tests {
             "request-opaque-1"
         );
         assert_eq!(projected["evidenceRefs"][0], "artifact-opaque-1");
+        assert_eq!(
+            projected["persistenceWarning"],
+            report()["persistenceWarning"]
+        );
         assert_eq!(projected["coverage"]["truncated"], true);
     }
 

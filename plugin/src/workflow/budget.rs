@@ -66,11 +66,17 @@ impl MemoryBudget {
     }
 
     pub fn try_reserve(&self, bytes: usize) -> Result<Reservation, WorkflowError> {
-        self.charge(bytes)?;
-        Ok(Reservation {
+        let mut reservation = self.empty();
+        reservation.resize(bytes)?;
+        Ok(reservation)
+    }
+
+    /// A reservation that covers nothing yet.
+    pub fn empty(&self) -> Reservation {
+        Reservation {
             budget: self.clone(),
-            bytes,
-        })
+            bytes: 0,
+        }
     }
 }
 
@@ -80,14 +86,17 @@ impl Reservation {
         self.bytes
     }
 
-    #[cfg(test)]
-    pub fn grow(&mut self, additional_bytes: usize) -> Result<(), WorkflowError> {
-        let total = self
-            .bytes
-            .checked_add(additional_bytes)
-            .ok_or_else(exhausted)?;
-        self.budget.charge(additional_bytes)?;
-        self.bytes = total;
+    /// Covers `bytes` in all from now on. A refusal changes nothing.
+    pub fn resize(&mut self, bytes: usize) -> Result<(), WorkflowError> {
+        if bytes > self.bytes {
+            self.budget.charge(bytes - self.bytes)?;
+        } else {
+            self.budget
+                .0
+                .used
+                .fetch_sub(self.bytes - bytes, Ordering::AcqRel);
+        }
+        self.bytes = bytes;
         Ok(())
     }
 }
@@ -126,14 +135,17 @@ mod tests {
         assert_eq!(budget.used_bytes(), 0);
     }
     #[test]
-    fn failed_grow_does_not_change_any_charge() {
+    fn a_reservation_grows_and_shrinks_and_a_refusal_changes_no_charge() {
         let budget = MemoryBudget::new(100);
         let mut reservation = budget.try_reserve(60).unwrap();
-        assert!(reservation.grow(41).is_err());
+        assert!(reservation.resize(101).is_err());
         assert_eq!(reservation.reserved_bytes(), 60);
         assert_eq!(budget.used_bytes(), 60);
-        reservation.grow(40).unwrap();
-        assert_eq!(reservation.reserved_bytes(), 100);
+        reservation.resize(100).unwrap();
+        assert_eq!(budget.used_bytes(), 100);
+        reservation.resize(10).unwrap();
+        assert_eq!(reservation.reserved_bytes(), 10);
+        assert_eq!(budget.used_bytes(), 10);
         drop(reservation);
         assert_eq!(budget.used_bytes(), 0);
     }
@@ -144,10 +156,9 @@ mod tests {
         assert!(zero.try_reserve(1).is_err());
         drop(empty);
         let budget = MemoryBudget::new(usize::MAX);
-        let mut huge = budget.try_reserve(usize::MAX).unwrap();
-        assert!(huge.grow(1).is_err());
-        assert_eq!(huge.reserved_bytes(), usize::MAX);
+        let huge = budget.try_reserve(usize::MAX).unwrap();
         assert!(budget.try_reserve(1).is_err());
+        assert_eq!(huge.reserved_bytes(), usize::MAX);
         drop(huge);
         assert_eq!(budget.used_bytes(), 0);
     }

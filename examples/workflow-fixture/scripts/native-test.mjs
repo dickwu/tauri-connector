@@ -256,15 +256,15 @@ async function run() {
     const response = await rpc.request({ type: 'execute_js', window_id: 'main', script: "(async()=>{await window.__TAURI__.core.invoke('fixture_create_task',{name:'throw-after-write'});throw new Error('fixture exception after write')})()" });
     assert.match(JSON.stringify(response.error), /fixture exception after write/);
     assert.equal(response.outcome.execution, 'failed');
+    assert.equal(response.outcome.effect, 'possible', JSON.stringify(response.outcome));
+    // The failure is known, so it keeps nothing locked.
+    assert.equal(await rpc.js('1+1'), 2);
     assert.equal(store().saveCalls - before, 1);
-    const conflict = await rpc.request({ type: 'execute_js', window_id: 'main', script: '1+1' });
-    assert.equal(conflict.outcome?.error?.code, 'resource_busy', JSON.stringify(conflict));
-    return { saveEffects: 1, outcome: response.outcome, conflictingWriteBlocked: true };
+    return { saveEffects: 1, outcome: response.outcome, nextEvalRan: true };
   });
   if (!process.argv.includes('--skip-unknown')) {
-    // A partial-effect exception now correctly quarantines the fixture. The
-    // independent lost-response scenario needs its own process and journal;
-    // clearing or bypassing that quarantine would invalidate the safety test.
+    // A lost response keeps the window locked for a minute, so this scenario
+    // gets a process and a journal of its own.
     writeFileSync(resolve(output, 'native-store-before-isolated-scenario.json'), readFileSync(evidencePath));
     rpc.close();
     await stopFixture();

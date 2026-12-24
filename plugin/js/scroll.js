@@ -6,7 +6,6 @@
 // container that can still move in the requested direction wins over one
 // already at its edge. The result reports which container moved and by how
 // much, so `scrolledBy: {x: 0, y: 0}` means everything was at its edge.
-// Canonical copy; crates/cli/src/scroll.js must stay byte-identical.
 (function connectorScroll(target, dx, dy) {
   'use strict';
   const doc = document.scrollingElement || document.documentElement;
