@@ -87,6 +87,74 @@ jobs:
           cross build --locked --release -p connector-cli --target ${{ matrix.target }}
           cross build --locked --release -p connector-mcp-server --target ${{ matrix.target }}
 
+      - name: Sign and notarize macOS binaries
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_CERTIFICATE:-}" ]; then
+            echo "::notice::APPLE_CERTIFICATE is not configured; skipping macOS signing and notarization"
+            exit 0
+          fi
+
+          KEYCHAIN_PATH="$RUNNER_TEMP/apple-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -base64 32)"
+          P12_PATH="$RUNNER_TEMP/apple-signing.p12"
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY}.p8"
+          NOTARIZE_DIR="$RUNNER_TEMP/notarize-tauri-connector"
+          NOTARIZE_ZIP="$RUNNER_TEMP/notarize-tauri-connector.zip"
+
+          ORIG_KEYCHAINS=()
+          while IFS= read -r line; do
+            kc=$(printf '%s' "$line" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')
+            [ -n "$kc" ] && ORIG_KEYCHAINS+=("$kc")
+          done < <(security list-keychains -d user)
+
+          cleanup() {
+            if [ "${#ORIG_KEYCHAINS[@]}" -gt 0 ]; then
+              security list-keychains -d user -s "${ORIG_KEYCHAINS[@]}" || true
+            fi
+            security delete-keychain "$KEYCHAIN_PATH" 2>/dev/null || true
+            rm -rf "$P12_PATH" "$KEY_PATH" "$NOTARIZE_DIR" "$NOTARIZE_ZIP"
+          }
+          trap cleanup EXIT
+
+          printf '%s' "$APPLE_CERTIFICATE" | tr -d '\r\n' | openssl base64 -d -A > "$P12_PATH"
+          chmod 600 "$P12_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$P12_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" "${ORIG_KEYCHAINS[@]}"
+
+          rm -rf "$NOTARIZE_DIR" "$NOTARIZE_ZIP"
+          mkdir -p "$NOTARIZE_DIR"
+          for bin_name in tauri-connector tauri-connector-mcp; do
+            bin="target/$TARGET/release/$bin_name"
+            codesign --force --options runtime --timestamp --keychain "$KEYCHAIN_PATH" --sign "$APPLE_SIGNING_IDENTITY" "$bin"
+            codesign --verify --strict --verbose=2 "$bin"
+            cp "$bin" "$NOTARIZE_DIR/$bin_name"
+          done
+
+          if [ -n "${APPLE_API_KEY_P8:-}" ] && [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$KEY_PATH"
+            chmod 600 "$KEY_PATH"
+            ditto -c -k --keepParent "$NOTARIZE_DIR" "$NOTARIZE_ZIP"
+            xcrun notarytool submit "$NOTARIZE_ZIP"               --key "$KEY_PATH"               --key-id "$APPLE_API_KEY"               --issuer "$APPLE_API_ISSUER"               --wait
+          else
+            echo "::notice::APPLE_API_KEY_* secrets not set; skipping notarization"
+          fi
+
       - name: Package
         shell: bash
         run: |
