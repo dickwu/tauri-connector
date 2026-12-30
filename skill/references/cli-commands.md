@@ -413,9 +413,9 @@ Actions without a `windowId` use `--window-id`. The command exits 1 if any actio
 `tauri-connector status` lists every app it can find, one per line, and the one that other commands would use:
 
 ```
-connected: 127.0.0.1:9555 (PidFile) project="shop" app=Shop id=com.example.shop plugin=0.18.0
+connected: 127.0.0.1:9555 (PidFile) project="shop" app=Shop id=com.example.shop plugin=0.18.1
 instances:
-  ready 127.0.0.1:9555 pid=4711 project="shop" app=Shop id=com.example.shop plugin=0.18.0 file=/src/shop/src-tauri/target/.connector.json
+  ready 127.0.0.1:9555 pid=4711 project="shop" app=Shop id=com.example.shop plugin=0.18.1 file=/src/shop/src-tauri/target/.connector.json
 ```
 
 | State | Meaning |

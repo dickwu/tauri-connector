@@ -340,9 +340,28 @@ jobs:
           path: dist/*
           retention-days: 7
 
+  plugin-intel-macos:
+    name: Plugin macOS x86_64 (Rosetta)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2.9.3
+        with:
+          key: intel-macos
+      # The macOS 27 SDK links CoreMedia through @rpath/libswiftCoreMedia.dylib
+      # for deployment targets below 10.14.4, which is the x86_64 default, so a
+      # broken build aborts in dyld before any test runs.
+      - name: Check that Rosetta runs x86_64 binaries
+        run: arch -x86_64 /usr/bin/uname -m | grep -x x86_64
+      - run: cargo test --locked -p tauri-plugin-connector --target x86_64-apple-darwin --features xcap
+
   aggregate:
     if: always()
-    needs: [core-contracts, plugin-check, page-runtime, fixture-build, native-smoke, docs-and-skills, build]
+    needs: [core-contracts, plugin-check, plugin-intel-macos, page-runtime, fixture-build, native-smoke, docs-and-skills, build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

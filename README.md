@@ -31,7 +31,7 @@ In `src-tauri/Cargo.toml`, add these lines to the tables you already have. The p
 
 ```toml
 [dependencies]
-tauri-plugin-connector = { version = "0.18.0", optional = true }
+tauri-plugin-connector = { version = "0.18.1", optional = true }
 
 [features]
 dev-connector = ["dep:tauri-plugin-connector"]
@@ -115,7 +115,7 @@ tauri-connector snapshot -i
 Raise the version in the app's `Cargo.toml`, then run:
 
 ```bash
-cargo update --manifest-path src-tauri/Cargo.toml -p tauri-plugin-connector -p connector-client --precise 0.18.0
+cargo update --manifest-path src-tauri/Cargo.toml -p tauri-plugin-connector -p connector-client --precise 0.18.1
 ```
 
 Rebuild and restart the app. Update the CLI and the standalone MCP server too, with `brew update && brew upgrade tauri-connector` or the `cargo install` command above, and install the [skill](#skill-for-coding-agents) again. `tauri-connector update` replaces only the CLI, not the MCP server and not the plugin inside the app. What changed is in the [release notes](docs/release-notes/), what you may have to do in the [migration notes](docs/upgrade-migration.md), and a safe order of steps in the [upgrade guide](skill/references/upgrade-and-smoke.md).

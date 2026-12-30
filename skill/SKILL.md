@@ -1,6 +1,6 @@
 ---
 name: tauri-connector
-version: 0.18.0
+version: 0.18.1
 description: "Inspect, drive, debug and review running Tauri v2 desktop apps. Use this skill to click, type, fill forms, drag, read the DOM or take screenshots in a Tauri window; to debug console logs, IPC (invoke) calls, Tauri events or runtime errors; to review component trees, accessibility, IPC contracts or visual changes; to test user flows; and to add tauri-plugin-connector to a project. Also triggers on: DOM snapshots, @eN element refs, webview interaction, drag-and-drop, Tauri app testing, visual regression, or any mention of the tauri-connector CLI or MCP tools. If a Tauri app is involved, use this skill."
 allowed-tools:
   - Bash

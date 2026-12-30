@@ -57,7 +57,7 @@ test('UP-T004 UP-T055 plugin checks declare all desktop platforms and feature co
 });
 
 test('UP-T008 aggregate rejects failed, skipped, cancelled and absent required jobs', () => {
-  const jobs = Object.fromEntries(['core-contracts', 'plugin-check', 'page-runtime', 'fixture-build', 'native-smoke', 'docs-and-skills', 'build'].map(name => [name, { result: 'success' }]));
+  const jobs = Object.fromEntries(['core-contracts', 'plugin-check', 'plugin-intel-macos', 'page-runtime', 'fixture-build', 'native-smoke', 'docs-and-skills', 'build'].map(name => [name, { result: 'success' }]));
   assert.doesNotThrow(() => assertRequiredJobs(jobs));
   for (const result of ['failure', 'skipped', 'cancelled', undefined]) {
     assert.throws(() => assertRequiredJobs({ ...jobs, 'plugin-check': { result } }), /plugin-check/u);
@@ -193,7 +193,8 @@ test('npm test stops at once when a browser is missing', () => {
 test('every job that builds or runs the connector on Linux installs the same libraries', () => {
   const jobs = jobsOf('ci.yml');
   for (const [name, job] of jobs) {
-    const uses = /tauri-plugin-connector|workflow-fixture/u.test(job);
+    // A job pinned to the macOS runner never installs Linux packages.
+    const uses = /tauri-plugin-connector|workflow-fixture/u.test(job) && !/^    runs-on: macos-latest$/mu.test(job);
     assert.equal(/apt-get install -y \$LINUX_LIBRARIES(?: xvfb dbus-x11 xdotool)?\n/u.test(job), uses, name);
   }
   assert.equal(read('.github/workflows/ci.yml').match(/apt-get install/gu).length, 3);

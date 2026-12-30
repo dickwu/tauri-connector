@@ -25,7 +25,7 @@ In `src-tauri/Cargo.toml`, add these lines to the tables you already have:
 
 ```toml
 [dependencies]
-tauri-plugin-connector = { version = "0.18.0", optional = true }
+tauri-plugin-connector = { version = "0.18.1", optional = true }
 
 [features]
 dev-connector = ["dep:tauri-plugin-connector"]
@@ -235,7 +235,7 @@ opt-level = 2
 
 The older pattern compiles the plugin into debug builds of the app. It needs no dev script, but `tauri build` still compiles the plugin and its dependencies. Differences from the steps above:
 
-- Step 1: a plain dependency, `tauri-plugin-connector = "0.18.0"`, and no feature.
+- Step 1: a plain dependency, `tauri-plugin-connector = "0.18.1"`, and no feature.
 - Step 2: `#[cfg(debug_assertions)]` instead of `#[cfg(feature = "dev-connector")]`, and no `add_capability` call.
 - Step 3: `"connector:default"` in the `permissions` of `src-tauri/capabilities/default.json`.
 - Step 4: not needed. Start the app with `tauri dev`.
