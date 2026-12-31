@@ -550,6 +550,20 @@ fn check_client_port(
     owner: &McpPortOwner,
 ) -> Option<Check> {
     let own_port = own.and_then(App::mcp_port).filter(|own| *own != port);
+    // A session can override the shared checkout's endpoint. Selecting a
+    // WebSocket port alone says nothing about how the MCP port was bound.
+    if let (Some(app), Some(bound)) = (own, own_port) {
+        let source = app
+            .record
+            .as_ref()
+            .and_then(|record| record.mcp_port_source.as_deref());
+        if source == Some(connector_client::ports::MCP_PORT_VAR) {
+            return Some(Check::warn(
+                format!("{place} points at MCP port {port}, but TAURI_CONNECTOR_MCP_PORT overrides it for {} on port {bound}", app.label()),
+                format!("keep {place} for the default setup. For this session use http://127.0.0.1:{bound}/mcp"),
+            ));
+        }
+    }
     let fix = match own_port {
         Some(own_port) => format!(
             "set the url in {place} to this app's MCP endpoint, then restart the MCP client:\n  \"url\": \"http://127.0.0.1:{own_port}/mcp\"\n{STABLE_PORT_HINT}"
@@ -634,6 +648,7 @@ mod tests {
             pid: 42,
             ws_port: 9555,
             mcp_port,
+            mcp_port_source: None,
             bridge_port: Some(9300),
             app_name: Some("App".into()),
             app_id: Some(app_id.into()),
@@ -1021,6 +1036,40 @@ mod tests {
             project_name: root.map(|_| "other".into()),
             project_root: root.map(Path::to_path_buf),
         })
+    }
+
+    #[test]
+    fn only_a_session_override_excuses_a_different_configured_port() {
+        let clients = Clients::default();
+        let expected = expected(None, &clients);
+        let id = "com.example.app";
+        let mut own = app(id, None, Some(record(id, None, Some(23894))));
+        own.source = ConnectionSource::Explicit;
+        own.port = 23893;
+        let check = |own: &App| {
+            check_client_port(
+                ".mcp.json",
+                9558,
+                &expected,
+                Some(own),
+                &McpPortOwner::Unreachable,
+            )
+            .unwrap()
+        };
+        assert_eq!(check(&own).status, Status::Fail);
+        own.record.as_mut().unwrap().mcp_port_source = Some("TAURI_CONNECTOR_MCP_PORT".into());
+        let found = check(&own);
+        assert_eq!(found.status, Status::Warn);
+        assert!(found.label.contains("TAURI_CONNECTOR_MCP_PORT"));
+        assert!(found.fix.unwrap().contains("23894/mcp"));
+        assert!(check_client_port(
+            ".mcp.json",
+            23894,
+            &expected,
+            Some(&own),
+            &McpPortOwner::Unreachable
+        )
+        .is_none());
     }
 
     #[test]

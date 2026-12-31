@@ -39,6 +39,9 @@ pub struct ConnectorInstance {
     pub pid: u32,
     pub ws_port: u16,
     pub mcp_port: Option<u16>,
+    /// Exact MCP pin from the plugin's port plan. Absent for ranges and older plugins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_port_source: Option<String>,
     pub bridge_port: Option<u16>,
     pub app_name: Option<String>,
     pub app_id: Option<String>,
@@ -293,7 +296,44 @@ pub fn plugin_version_label(identity: Option<&AppIdentity>) -> String {
     }
 }
 
+// Only used to disambiguate a stale record: a PID can have been reassigned
+// to an unrelated executable. A failed lookup proves nothing.
+#[cfg(target_os = "macos")]
+fn process_exe(pid: u32) -> Option<PathBuf> {
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-ww", "-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .ok()?;
+    let path = PathBuf::from(std::str::from_utf8(&output.stdout).ok()?.trim_end());
+    (output.status.success() && path.is_absolute()).then_some(path)
+}
+
+#[cfg(target_os = "linux")]
+fn process_exe(pid: u32) -> Option<PathBuf> {
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn process_exe(_: u32) -> Option<PathBuf> {
+    None
+}
+
 impl InstanceStatus {
+    /// Whether to list this instance in `status`. Keep unknown processes
+    /// and never interpret a remote PID on this machine.
+    pub fn still_running(&self, host: &str) -> bool {
+        if !self.pid_alive || !self.stale || !is_local(host) {
+            return self.pid_alive;
+        }
+        let Some(exe) = &self.instance.exe else {
+            return true;
+        };
+        process_exe(self.instance.pid).is_none_or(|actual| {
+            actual.file_name() == exe.file_name()
+                || actual.to_string_lossy().ends_with(" (deleted)")
+        })
+    }
+
     /// Human label: `ready`, `unauthorized`, `legacy_plugin`, `unresponsive`
     /// (app running, no answer in time), `failed` (app running, connector not
     /// started) or `stale`.
@@ -361,6 +401,7 @@ fn unauthorized_scan_status(port: u16) -> InstanceStatus {
             pid: 0,
             ws_port: port,
             mcp_port: None,
+            mcp_port_source: None,
             bridge_port: None,
             app_name: None,
             app_id: None,
@@ -405,6 +446,7 @@ fn scanned_status(port: u16, identity: &AppIdentity) -> InstanceStatus {
             pid: identity.pid,
             ws_port: port,
             mcp_port: None,
+            mcp_port_source: None,
             bridge_port: None,
             app_name: identity.app_name.clone(),
             app_id: Some(identity.app_id.clone()),
@@ -1369,6 +1411,8 @@ fn read_instance_file(path: &Path) -> Option<ConnectorInstance> {
         #[serde(default)]
         mcp_port: Option<u16>,
         #[serde(default)]
+        mcp_port_source: Option<String>,
+        #[serde(default)]
         bridge_port: Option<u16>,
         #[serde(default)]
         app_name: Option<String>,
@@ -1397,6 +1441,7 @@ fn read_instance_file(path: &Path) -> Option<ConnectorInstance> {
         pid: raw.pid,
         ws_port: raw.ws_port,
         mcp_port: raw.mcp_port,
+        mcp_port_source: raw.mcp_port_source,
         bridge_port: raw.bridge_port,
         app_name: raw.app_name,
         app_id: raw.app_id,
@@ -1486,6 +1531,7 @@ mod tests {
             pid: 42,
             ws_port: port,
             mcp_port: None,
+            mcp_port_source: None,
             bridge_port: None,
             app_name: None,
             app_id: Some("com.example.app".into()),
@@ -1630,6 +1676,19 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(older.state(), "stale");
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn a_reused_pid_does_not_keep_an_unreachable_instance_in_status() {
+        let mut instance = record(19555);
+        instance.pid = std::process::id();
+        instance.exe = Some(std::env::current_exe().unwrap());
+        let mut row = record_status(instance, true, None);
+        assert!(row.still_running("127.0.0.1"));
+        row.instance.exe = Some("/tmp/old-fixture".into());
+        assert!(!row.still_running("127.0.0.1"));
+        assert!(row.still_running("remote"));
     }
 
     #[test]
@@ -2160,16 +2219,21 @@ mod project_tests {
         let path = dir.join(".connector.json");
         std::fs::write(
             &path,
-            r#"{"pid":1,"ws_port":9555,"app_id":"com.r2","project_name":"R2","project_root":"/src/r2","cargo_package":"r2-app"}"#,
+            r#"{"pid":1,"ws_port":9555,"app_id":"com.r2","project_name":"R2","project_root":"/src/r2","cargo_package":"r2-app","mcp_port_source":"TAURI_CONNECTOR_MCP_PORT"}"#,
         )
         .unwrap();
         let instance = read_instance_file(&path).unwrap();
+        assert_eq!(
+            instance.mcp_port_source.as_deref(),
+            Some(crate::ports::MCP_PORT_VAR)
+        );
         assert_eq!(instance.project_name.as_deref(), Some("R2"));
         assert_eq!(instance.project_root.as_deref(), Some(Path::new("/src/r2")));
         assert_eq!(instance.cargo_package.as_deref(), Some("r2-app"));
         assert!(ProjectFacts::of(None, Some(&instance)).matches("r2-app"));
         std::fs::write(&path, r#"{"pid":1,"ws_port":9555}"#).unwrap();
         let old = read_instance_file(&path).unwrap();
+        assert!(old.mcp_port_source.is_none());
         assert_eq!(
             ProjectFacts::of(None, Some(&old)).label(),
             "unknown project"

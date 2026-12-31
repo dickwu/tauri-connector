@@ -783,6 +783,11 @@ fn byte_limit(output: &Output) -> u64 {
     output.max_bytes.map_or(most, |bytes| bytes.min(most))
 }
 
+fn drawing_original(area: RectCss, ratio: f64) -> (u32, u32) {
+    let pixels = |css: f64| (css * ratio).round().max(1.0) as u32;
+    (pixels(area.width), pixels(area.height))
+}
+
 /// Turns a drawing of one area of the page into the image. The page has already
 /// blacked out what must not be readable.
 async fn from_page(
@@ -800,7 +805,7 @@ async fn from_page(
         .map_or(ratio, |width| ratio.min(f64::from(width) / area.width));
     let mut image = drawn_image(bytes, &drawing, look, labels, output).await?;
     // Canvas limits made the page draw below the resolution it was asked for.
-    if f64::from(drawing.width) + 1.0 < area.width * wanted && image.downscale["applied"] != true {
+    if f64::from(drawing.width) < (area.width * wanted).round() && image.width == drawing.width {
         image.downscale["applied"] = json!(true);
         image.downscale["reason"] = json!("capture_budget");
         image.warnings.extend(downscale_warning(&image.downscale));
@@ -838,7 +843,8 @@ async fn drawn_image(
     let labels: Vec<_> = (labels.iter())
         .map(|(id, rect)| (id.clone(), within(*rect)))
         .collect();
-    let probe = Probe::new(viewport, masks.collect());
+    let mut probe = Probe::new(viewport, masks.collect());
+    probe.drawing_original = Some(drawing_original(area, look.viewport.device_pixel_ratio));
     render(RawFrame::Encoded(bytes), probe, None, &labels, output).await
 }
 
@@ -866,7 +872,11 @@ async fn drawn_image(
         crop_px: [0, 0, width, height],
     };
     let ratio = look.viewport.device_pixel_ratio;
-    let mut downscale = downscale_report(&geometry, (width, height), ratio, false);
+    let mut downscale = downscale_report(
+        drawing_original(drawing.area, ratio),
+        (width, height),
+        false,
+    );
     downscale["maxBytes"] = json!(byte_limit(output));
     downscale["convertedFrom"] = if drawing.converted {
         json!("png")
@@ -1263,6 +1273,13 @@ mod tests {
         assert_eq!(shot.image.downscale["reason"], "capture_budget");
         assert_eq!(shot.image.downscale["originalPx"]["width"], 80.0);
         assert_eq!(codes(&shot), ["renderer_outdated", "capture_downscaled"]);
+
+        drawn.output.max_width = Some(40);
+        let shot = shoot(&host, &drawn).await.unwrap();
+        assert_eq!(shot.image.downscale["applied"], true);
+        assert_eq!(shot.image.downscale["reason"], "max_width");
+        assert_eq!(shot.image.downscale["originalPx"]["height"], 60.0);
+        assert_eq!(codes(&shot), ["renderer_outdated"]);
     }
 
     #[tokio::test]

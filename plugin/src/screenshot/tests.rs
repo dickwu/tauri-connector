@@ -153,13 +153,7 @@ fn over_budget_retina_viewports_downscale_instead_of_failing() {
 
 #[test]
 fn downscale_report_states_scale_and_original_size() {
-    let retina = Viewport {
-        width_css: 3008.0,
-        height_css: 1692.0,
-        ..viewport()
-    };
-    let geometry = mapping(&retina, 6016, 3384, None, Some(5333)).unwrap();
-    let report = super::downscale_report(&geometry, (5333, 3000), 2.0, true);
+    let report = super::downscale_report((6016, 3384), (5333, 3000), true);
     assert_eq!(report["applied"], true);
     assert_eq!(report["reason"], "capture_budget");
     assert_eq!(report["originalPx"]["width"], 6016.0);
@@ -170,8 +164,7 @@ fn downscale_report_states_scale_and_original_size() {
     let warning = super::downscale_warning(&report).unwrap();
     assert_eq!(warning["code"], "capture_downscaled");
     assert!(warning["message"].as_str().unwrap().contains("6016x3384"));
-    let full = mapping(&viewport(), 1600, 1200, None, None).unwrap();
-    let report = super::downscale_report(&full, (1600, 1200), 2.0, false);
+    let report = super::downscale_report((1600, 1200), (1600, 1200), false);
     assert_eq!(report["applied"], false);
     assert_eq!(report["scale"], 1.0);
     assert!(super::downscale_warning(&report).is_none());
@@ -222,7 +215,10 @@ fn maximized_retina_frame_is_masked_then_downscaled_into_the_budget() {
     // A caller's smaller maxWidth still wins, and is no budget downscale.
     let small = shot(Some(1200));
     assert_eq!((small.width, small.height), (1200, 675));
-    assert_eq!(small.downscale["applied"], false);
+    assert_eq!(small.downscale["applied"], true);
+    assert_eq!(small.downscale["reason"], "max_width");
+    assert_eq!(small.downscale["originalPx"]["height"], 3384.0);
+    assert!(small.warnings.is_empty());
 }
 
 #[test]

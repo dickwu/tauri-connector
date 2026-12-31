@@ -12,8 +12,11 @@ pub async fn status(json: bool, options: ConnectionOptions) -> i32 {
     let discovery::Survey {
         host,
         resolved,
-        instances,
+        mut instances,
     } = discovery::survey(options).await;
+    // Prune only the listing. Discovery still needs the nearby record to
+    // avoid silently selecting an unrelated app after this one exits.
+    instances.retain(|row| row.still_running(&host));
     let resolve_error = resolved.as_ref().err().cloned();
     let resolved = resolved.ok();
     let identity = resolved.as_ref().and_then(|r| r.identity.as_ref());

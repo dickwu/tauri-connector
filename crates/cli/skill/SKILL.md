@@ -1,6 +1,6 @@
 ---
 name: tauri-connector
-version: 0.18.1
+version: 0.18.2
 description: "Inspect, drive, debug and review running Tauri v2 desktop apps. Use this skill to click, type, fill forms, drag, read the DOM or take screenshots in a Tauri window; to debug console logs, IPC (invoke) calls, Tauri events or runtime errors; to review component trees, accessibility, IPC contracts or visual changes; to test user flows; and to add tauri-plugin-connector to a project. Also triggers on: DOM snapshots, @eN element refs, webview interaction, drag-and-drop, Tauri app testing, visual regression, or any mention of the tauri-connector CLI or MCP tools. If a Tauri app is involved, use this skill."
 allowed-tools:
   - Bash
@@ -23,11 +23,11 @@ Inspect, drive, debug and review a running Tauri v2 app. The app embeds `tauri-p
 
 MCP and CLI drive the same plugin and run the same actions. This file shows both; use one.
 
-If nothing connects, run `tauri-connector doctor` in the project and follow its `Fix:` lines. For a first installation read [SETUP.md](SETUP.md).
+If nothing connects, run `tauri-connector doctor` in the project and follow its `Fix:` lines. Keep the default MCP URL when `doctor` reports a session override. For a first installation read [SETUP.md](SETUP.md).
 
 ## Find the right app and window
 
-- Several apps can run at once, and ports 9555 (WebSocket) and 9556 (MCP) are only defaults. `tauri-connector status` lists each running app with its project, PID and ports. Select one with `--project <name>`, `--app-id <identifier>` or `--port <port>`. Over MCP, `app_identity` tells which app answers.
+- Several apps can run at once, and ports 9555 (WebSocket) and 9556 (MCP) are only defaults. `tauri-connector status` omits exited PIDs and lists apps with project, PID and ports. Select one with `--project <name>`, `--app-id <identifier>` or `--port <port>`. Over MCP, `app_identity` tells which app answers.
 - Each window has its own DOM, refs and console log. List the labels with `manage_window(action: "list")` or `tauri-connector windows`, then pass `windowId` on every call (`workflow_run`: in its `spec`; CLI: `--window-id`). The default is `main`.
 
 ## The loop: snapshot, act, verify
@@ -143,7 +143,7 @@ Recipes: [references/debug-playbook.md](references/debug-playbook.md).
 
 ## Review
 
-- **Visual change**: save a screenshot before and one after, then `artifact_compare(before: "<id>", after: "<id>")` or `tauri-connector artifacts compare <id> <id>`. Look at both images before you call it a regression.
+- **Visual change**: `downscale.applied` includes requested resizing. Save a screenshot before and one after, then `artifact_compare(before: "<id>", after: "<id>")` or `tauri-connector artifacts compare <id> <id>`. Look at both images before you call it a regression.
 - **Accessibility**: `webview_dom_snapshot(mode: "accessibility")` or `tauri-connector snapshot --mode accessibility`.
 - **IPC contract**: monitor IPC, walk through the flow, and check command names, arguments, errors and duplicates.
 - **Components**: `ai` snapshots name React components and place portals under their trigger.

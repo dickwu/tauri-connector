@@ -256,6 +256,8 @@ tauri-connector screenshot /tmp/window.png --source window_native --bring-to-fro
 
 Two more flags change nothing: `--redaction required` is always in force, and `--allow-window-preparation` is always refused.
 
+`downscale.applied` is true when the captured region was reduced from `originalPx` to `imagePx`. A smaller `--max-width` gives `reason: "max_width"` without a budget warning. Cropping alone and changing format alone leave `applied` false.
+
 Read `path` in the output: it is where the picture really is. The output also has `sha256`, `width`, `height`, `sizeKb`, `warnings`, `captureSource`, `viewport`, `viewportCrop`, `downscale` and `artifact`. `artifact.artifactId` (`shot_...`) is the id for the commands below. `viewportCrop.basis` says what the picture shows: `css_viewport` (exactly the page), `client_area` (the window without its title bar), `uncropped` (the whole window) or `not_reported` (old plugin).
 
 If the page changes or reloads during the capture, the picture is taken again. If something keeps moving, you get the picture with the warning `page_changed_during_capture`. If the page keeps reloading, the command fails with `page_navigating` or `capture_context_changed`; try again when it is quiet. If the page does not answer, `screenshot` without `--selector`, `--target`, `--annotate` and `--source` takes a plain picture of the window, in which nothing is blacked out, with the warning `legacy_renderer`. What is blacked out otherwise, and what else can go wrong: [`webview_screenshot`](mcp-tools.md#webview_screenshot).
@@ -413,19 +415,21 @@ Actions without a `windowId` use `--window-id`. The command exits 1 if any actio
 `tauri-connector status` lists every app it can find, one per line, and the one that other commands would use:
 
 ```
-connected: 127.0.0.1:9555 (PidFile) project="shop" app=Shop id=com.example.shop plugin=0.18.1
+connected: 127.0.0.1:9555 (PidFile) project="shop" app=Shop id=com.example.shop plugin=0.18.2
 instances:
-  ready 127.0.0.1:9555 pid=4711 project="shop" app=Shop id=com.example.shop plugin=0.18.1 file=/src/shop/src-tauri/target/.connector.json
+  ready 127.0.0.1:9555 pid=4711 project="shop" app=Shop id=com.example.shop plugin=0.18.2 file=/src/shop/src-tauri/target/.connector.json
 ```
 
 | State | Meaning |
 |---|---|
 | `ready` | It answers |
 | `unresponsive` | The app runs, but did not answer within 1.5 s. It may be busy or paused in a debugger. Try again |
-| `stale` | The app that wrote the file is gone, or no longer uses the port |
+| `stale` | The recorded PID still exists but the endpoint refused the connection or answered as another app |
 | `failed` | The app runs, but its connector did not start. The reason is in the next line, usually a port that is taken |
 | `unauthorized` | It needs the workflow token to say who it is |
 | `legacy_plugin` | Its plugin is too old to say who it is |
+
+Both text and JSON lists omit exited local PIDs. On macOS and Linux they also omit stale records when the PID now runs a differently named executable. A refused connection alone never removes an instance. The files stay on disk so a nearby record can still prevent a connection to an unrelated app. If `stale_pid_file` names a file, restart the original app to replace it or remove that file after verifying that its original process has exited.
 
 If no app can be selected, the reason follows `connected: none`, and the exit code is 1. `status` also warns when several `tauri-connector` binaries with different versions are installed, when the CLI and the app's plugin differ, when the local Homebrew formula is old, and when the screen is locked. With `--json` the fields are `resolved`, `resolveError`, `instances`, `versionWarnings` and `screenLocked`.
 
@@ -437,6 +441,8 @@ If no app can be selected, the reason follows `connected: none`, and the exit co
 - **Plugin Setup**: the plugin dependency and its feature, the registration in the Rust code, the capability, the dev script, and optional frontend parts. The app itself has to depend on the plugin, also if a helper crate registers it. Then the conditions on the app's calls of that crate count too. The code that adds the capability needs the same condition as the plugin
 - **Runtime**: the app that every other command would use, whether it is the app of this project, its `.connector.json`, ports and plugin version. An app of another project is a failure, also if both are in one Cargo workspace. If `doctor` cannot tell, it warns. An app that runs but does not answer is a failure too. The flags and variables that [choose an app](#which-app-a-command-uses) count here too. If the flags name an app of another project, the files of that project are checked. `--no-runtime` leaves this section out, for example in CI
 - **Integration**: the connector's entries in `.mcp.json` and `~/.claude.json`, the hook, and the copies of this skill in the project and in the home folder. For a copy that is older than the CLI it prints the command that replaces it, scripts included
+
+When the running plugin records an exact `TAURI_CONNECTOR_MCP_PORT` override, a different MCP client port produces a warning. Keep the default URL in the shared `.mcp.json` and use the reported session URL for this run. Selecting a WebSocket with `--port` or a project with `--project` alone does not establish an MCP override. Older plugins do not record the source.
 
 `✓` is fine, `!` a warning, `✗` a failure and `-` only information. Nothing but a failure makes it exit 1.
 

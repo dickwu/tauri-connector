@@ -168,9 +168,8 @@ pub(super) fn render(
 
     let converted = spec.format.is_none() && format == Format::Jpeg;
     let mut downscale = downscale_report(
-        &geometry,
+        probe.drawing_original.unwrap_or((crop_width, crop_height)),
         (width, height),
-        probe.viewport.device_pixel_ratio,
         width < wanted,
     );
     downscale["maxBytes"] = json!(limit);
@@ -190,7 +189,7 @@ pub(super) fn render(
     } else {
         warnings.extend(downscale_warning(&downscale));
     }
-    if converted || width < fitted {
+    if width < fitted || (converted && downscale["applied"] == false) {
         downscale["reason"] = json!("byte_budget");
     }
     if format == Format::Webp && spec.quality.is_some() {
@@ -1034,6 +1033,39 @@ mod tests {
         let image = image(&rendered);
         for (x, grey) in [(8, 255), (24, 127), (40, 0)] {
             assert!(image.get_pixel(x, 8)[0].abs_diff(grey) <= 2, "at {x}");
+        }
+    }
+
+    #[test]
+    fn requested_resize_reports_the_actual_source_and_encoded_size() {
+        for (format, width, height) in [
+            (Format::Png, 700, 434),
+            (Format::Jpeg, 400, 248),
+            (Format::Png, 333, 206),
+        ] {
+            let spec = OutputSpec {
+                format: Some(format),
+                max_width: Some(width),
+                ..Default::default()
+            };
+            let shot = render(
+                frame(2800, 1736, |_, _| BLACK),
+                &probe(2800, 1736, &[]),
+                &spec,
+            )
+            .unwrap();
+            assert_eq!(image(&shot).dimensions(), (width, height));
+            assert_eq!(shot.downscale["applied"], true);
+            assert_eq!(shot.downscale["reason"], "max_width");
+            assert_eq!(
+                shot.downscale["originalPx"],
+                json!({"width":2800.0,"height":1736.0})
+            );
+            assert_eq!(
+                shot.downscale["imagePx"],
+                json!({"width":width,"height":height})
+            );
+            assert!(shot.warnings.is_empty());
         }
     }
 

@@ -678,6 +678,7 @@ impl ConnectorBuilder {
                             PidFacts {
                                 ws_port,
                                 mcp_port: None,
+                                mcp_port_source: None,
                                 bridge_port: 0,
                                 startup_error: Some(error),
                             },
@@ -838,6 +839,7 @@ impl ConnectorBuilder {
                         PidFacts {
                             ws_port,
                             mcp_port: mcp_port_actual,
+                            mcp_port_source: mcp_port_actual.and(mcp_port_plan.exact.as_deref()),
                             bridge_port,
                             startup_error: None,
                         },

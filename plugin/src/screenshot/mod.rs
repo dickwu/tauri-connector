@@ -126,6 +126,8 @@ pub struct ProtectedCapture {
 struct Probe {
     viewport: Viewport,
     sensitive_rects: Vec<RectCss>,
+    /// DOM rendering can scale the area before the codec sees it.
+    drawing_original: Option<(u32, u32)>,
 }
 
 #[cfg_attr(not(feature = "capture-codec"), allow(dead_code))]
@@ -134,6 +136,7 @@ impl Probe {
         Self {
             viewport,
             sensitive_rects,
+            drawing_original: None,
         }
     }
 }
@@ -224,33 +227,23 @@ pub(super) fn budget_width(width: u32, height: u32) -> Result<u32, String> {
     Ok(fitted)
 }
 
-/// `downscale` report of a protected capture: whether the output budget
-/// (not a caller's `maxWidth`) reduced the image, by how much, and the size
-/// the captured region had at the device pixel ratio.
+/// Compare the unscaled region with the encoded image. Only a budget
+/// reduction warrants a warning, even when the caller also limited the width.
 pub(crate) fn downscale_report(
-    geometry: &Geometry,
+    original: (u32, u32),
     image: (u32, u32),
-    device_pixel_ratio: f64,
     budget_applied: bool,
 ) -> Value {
-    let to_image = geometry.css_to_image[0];
-    let original = if to_image > 0.0 && device_pixel_ratio.is_finite() && device_pixel_ratio > 0.0 {
-        let factor = device_pixel_ratio / to_image;
-        (
-            (f64::from(image.0) * factor).round(),
-            (f64::from(image.1) * factor).round(),
-        )
-    } else {
-        (f64::from(image.0), f64::from(image.1))
-    };
+    let applied = image.0 < original.0 || image.1 < original.1;
+    let original = (f64::from(original.0), f64::from(original.1));
     let scale = if original.0 > 0.0 {
         ((f64::from(image.0) / original.0) * 10_000.0).round() / 10_000.0
     } else {
         1.0
     };
     json!({
-        "applied": budget_applied,
-        "reason": if budget_applied { json!("capture_budget") } else { Value::Null },
+        "applied": applied,
+        "reason": if budget_applied { json!("capture_budget") } else if applied { json!("max_width") } else { Value::Null },
         "scale": scale,
         "originalPx": {"width": original.0, "height": original.1},
         "imagePx": {"width": image.0, "height": image.1},
@@ -260,7 +253,7 @@ pub(crate) fn downscale_report(
 
 /// The `capture_downscaled` warning for a budget-driven downscale.
 pub(crate) fn downscale_warning(report: &Value) -> Option<Value> {
-    if report["applied"] != json!(true) {
+    if report["reason"] != "capture_budget" {
         return None;
     }
     let px = |key: &str, axis: &str| report[key][axis].as_f64().unwrap_or(0.0);

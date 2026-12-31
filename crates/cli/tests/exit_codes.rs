@@ -239,6 +239,40 @@ fn a_command_whose_connection_drops_exits_one() {
 }
 
 #[test]
+fn status_omits_exited_processes_but_keeps_a_live_pid_with_a_refused_port() {
+    let plugin = FakePlugin::start(|_| None);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--list")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    child.wait().unwrap();
+    let target = plugin.dir().join("target");
+    std::fs::create_dir_all(&target).unwrap();
+    let live = std::process::id();
+    for (pid, file) in [
+        (child.id(), ".connector.json".to_string()),
+        (live, format!(".connector-{live}.json")),
+    ] {
+        std::fs::write(
+            target.join(file),
+            json!({"pid":pid,"ws_port":1}).to_string(),
+        )
+        .unwrap();
+    }
+    let run = plugin.cli(&["status", "--json"]);
+    let result = run.json();
+    let rows = result["instances"].as_array().unwrap();
+    let listed = |pid| {
+        rows.iter()
+            .any(|row| row["instance"]["pid"] == pid && row["instance"]["ws_port"] == 1)
+    };
+    assert!(!listed(child.id()), "{run:?}");
+    assert!(listed(live), "{run:?}");
+    assert!(target.join(format!(".connector-{live}.json")).exists());
+}
+
+#[test]
 fn a_command_without_an_app_exits_one() {
     let plugin = FakePlugin::start(|_| None);
     // Nothing answers on this port.

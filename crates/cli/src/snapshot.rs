@@ -478,6 +478,7 @@ mod tests {
                 pid,
                 ws_port: port,
                 mcp_port: Some(port + 1),
+                mcp_port_source: None,
                 bridge_port: Some(port - 1),
                 app_name: Some("Example App".to_string()),
                 app_id: app_id.map(str::to_string),

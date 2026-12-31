@@ -9,7 +9,7 @@ For an app that already has the connector: change its version, check that the ru
 3. Raise the version of `tauri-plugin-connector` in the app's `Cargo.toml`. Keep the feature name and all other pins. Then update only the two connector crates, with one `--precise` for both:
 
    ```bash
-   cargo update --manifest-path src-tauri/Cargo.toml -p tauri-plugin-connector -p connector-client --precise 0.18.1
+   cargo update --manifest-path src-tauri/Cargo.toml -p tauri-plugin-connector -p connector-client --precise 0.18.2
    cargo tree --manifest-path src-tauri/Cargo.toml --locked --features dev-connector -i tauri-plugin-connector
    ```
 

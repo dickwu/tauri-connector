@@ -28,6 +28,7 @@ fn hint() -> ConnectorInstance {
         pid: 42,
         ws_port: 9555,
         mcp_port: None,
+        mcp_port_source: None,
         bridge_port: None,
         app_name: None,
         app_id: Some("fixture".into()),

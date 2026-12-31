@@ -44,6 +44,7 @@ pub(crate) fn remove_own_pid_file(path: &Path, pid: u32) {
 pub(crate) struct PidFacts<'a> {
     pub(crate) ws_port: u16,
     pub(crate) mcp_port: Option<u16>,
+    pub(crate) mcp_port_source: Option<&'a str>,
     pub(crate) bridge_port: u16,
     /// Set when the connector did not start; `ws_port` is then the port it
     /// was asked for (0 for a range).
@@ -159,6 +160,9 @@ pub(crate) fn write_instance_file(
         "exe": exe.to_string_lossy(),
         "started_at": crate::identity::started_at(),
     });
+    if let Some(source) = facts.mcp_port_source {
+        info["mcp_port_source"] = json!(source);
+    }
     if let Some(error) = facts.startup_error {
         info["startup_error"] = json!(error);
     }
